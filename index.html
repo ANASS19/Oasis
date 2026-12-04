@@ -13,6 +13,8 @@
       <a class="brand" href="/" aria-label="Oasis home"><span class="brand-mark">o</span><span>oasis</span></a>
       <button id="newChat" class="new-chat"><span>＋</span> New chat</button>
       <div class="side-label">MODEL</div>
+      <select id="providerSelect" class="thinking-select" aria-label="Model provider"><option value="ollama">Ollama · local models</option><option value="openai-compatible">OpenAI-compatible API</option></select>
+      <div id="apiSettings" class="hidden"><input id="apiBaseUrl" class="thinking-select" type="url" placeholder="https://api.openai.com/v1" aria-label="API base URL"><input id="apiKey" class="thinking-select" type="password" placeholder="API key (held in memory only)" aria-label="API key"><input id="apiModel" class="thinking-select" type="text" placeholder="Model ID, e.g. model-name" aria-label="API model ID"><input id="transcriptionModel" class="thinking-select" type="text" placeholder="Transcription model ID (optional)" aria-label="Transcription model ID"></div>
       <div class="model-row"><select id="modelSelect" aria-label="Choose an Ollama model"></select><button id="refreshModels" class="icon-button" title="Refresh Ollama models">↻</button></div>
       <div id="modelNote" class="model-note">Using models installed in your Ollama library.</div>
       <div class="side-label">THINKING</div>
@@ -45,7 +47,7 @@
         <div class="welcome-orb">✳</div>
         <p class="eyebrow">YOUR LOCAL AI WORKSPACE</p>
         <h1>What would you like<br>to make today?</h1>
-        <p class="welcome-copy">Chat with any model in Ollama. Ask Oasis to write code, draft a letter, or create a file you can download.</p>
+        <p class="welcome-copy">Chat with Ollama or compatible API models. Share documents, images, screenshots, and audio, then create files you can download.</p>
         <div class="suggestions">
           <button class="suggestion" data-prompt="Help me plan my week. Ask me what commitments I have, then make a practical schedule."><span>◷</span><b>Plan my week</b><small>Work out a schedule together</small></button>
           <button class="suggestion" data-prompt="Help me create a professional motivation letter. Ask me for the job description and the experience or details you need before writing it. Save the finished letter as a Word document."><span>✉</span><b>Write a motivation letter</b><small>Draft it and save a .docx file</small></button>
@@ -62,9 +64,9 @@
         <form id="chatForm" class="composer">
           <div id="attachmentBar" class="attachment-bar hidden"></div>
           <textarea id="messageInput" rows="1" placeholder="Message Oasis…" aria-label="Message Oasis"></textarea>
-          <div class="composer-footer"><div class="composer-left"><label class="attach-button" title="Attach text, code, PDF, or Word documents">＋<input id="fileInput" type="file" multiple accept=".txt,.md,.csv,.json,.py,.js,.ts,.html,.css,.xml,.docx,.pdf"></label><span class="composer-hint">Enter to send · Shift + Enter for a new line</span></div><button id="sendButton" class="send-button" type="submit" aria-label="Send message">↑</button></div>
+          <div class="composer-footer"><div class="composer-left"><label class="attach-button" title="Attach documents, images, or audio">＋<input id="fileInput" type="file" multiple accept=".txt,.md,.csv,.json,.py,.js,.ts,.html,.css,.xml,.docx,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.wav,.mp3,.m4a,.mpeg,.mpga,.ogg,.webm,.flac"></label><button id="captureScreen" class="attach-button" type="button" title="Capture a screenshot">▣</button><span class="composer-hint">Paste images · attach audio · Enter to send</span></div><button id="sendButton" class="send-button" type="submit" aria-label="Send message">↑</button></div>
         </form>
-        <div class="privacy-note">Chat and files stay local. Web searches send your query to Bing; retrieved text goes to Ollama.</div>
+        <div class="privacy-note">Ollama chats stay on your configured endpoint. API chats and media go to the provider you select. Web searches send your query to Bing.</div>
       </div>
     </main>
   </div>

@@ -284,14 +284,29 @@ async function resolveApproval(approve) {
 
 async function sendMessage(text, attachments = []) {
   if (state.busy || (!text.trim() && !attachments.length)) return;
-  const model = $('#modelSelect').value;
+  const providerType = $('#providerSelect').value;
+  const provider = providerType === 'openai-compatible' ? { type: providerType, base_url: $('#apiBaseUrl').value.trim(), api_key: $('#apiKey').value } : { type: 'ollama' };
+  const model = providerType === 'openai-compatible' ? $('#apiModel').value.trim() : $('#modelSelect').value;
   if (!model) {
-    $('#connectionStatus').textContent = 'Choose an installed Ollama model first';
+    $('#connectionStatus').textContent = providerType === 'ollama' ? 'Choose an installed Ollama model first' : 'Enter the API model ID first';
     return;
   }
   $('#welcome').classList.add('hidden');
   $('#conversation').classList.add('active');
-  const prompt = text.trim() || (attachments.length ? 'Please read the attached file(s) and help me with them.' : '');
+  let prompt = text.trim() || (attachments.length ? 'Please read the attached file(s) and help me with them.' : '');
+  const audio = attachments.filter((item) => item.mime?.startsWith('audio/'));
+  if (audio.length) setBusy(true);
+  try {
+    for (const clip of audio) {
+      const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider, model: $('#transcriptionModel').value.trim(), name: clip.name, mime: clip.mime, base64: clip.base64 }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Audio transcription failed.');
+      prompt += `\n\n[Transcript from ${clip.name}]\n${data.text}`;
+    }
+  } catch (error) {
+    state.messages.push({ role: 'assistant', content: `__ERROR__${error.message}` });
+    showConversation(); setBusy(false); return;
+  }
   if (!state.activeId) createChat();
   state.messages.push({ role: 'user', content: prompt + attachments.map((file) => `\n[Attached: ${file.name}]`).join(''), context: '' });
   const activeChat = state.chats.find((chat) => chat.id === state.activeId);
@@ -302,7 +317,7 @@ async function sendMessage(text, attachments = []) {
   try {
     const response = await fetch('/api/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages: state.messages.slice(-40), attachments, think: JSON.parse($('#thinkSelect').value), num_ctx: Number($('#contextSelect').value), embedding_model: $('#embeddingSelect').value }),
+      body: JSON.stringify({ model, provider, messages: state.messages.slice(-40), attachments: attachments.filter((item) => !item.mime?.startsWith('audio/')), think: JSON.parse($('#thinkSelect').value), num_ctx: Number($('#contextSelect').value), embedding_model: $('#embeddingSelect').value }),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'The assistant request failed.');
@@ -395,13 +410,19 @@ $('#knowledgeList').addEventListener('click', async (event) => {
 $('#fileInput').addEventListener('change', (event) => {
   const files = [...event.target.files];
   for (const file of files) {
-    if (file.size > 2 * 1024 * 1024) {
-      state.messages.push({ role: 'assistant', content: '__ERROR__' + file.name + ' is over the 2 MB per-file limit.' });
+    if (file.size > 20 * 1024 * 1024) {
+      state.messages.push({ role: 'assistant', content: '__ERROR__' + file.name + ' is over the 20 MB per-file limit.' });
       showConversation();
       continue;
     }
     const ext = file.name.split('.').pop().toLowerCase();
-    if (ext === 'docx' || ext === 'pdf') {
+    if (file.type.startsWith('image/') || file.type.startsWith('audio/')) {
+      file.arrayBuffer().then((buffer) => {
+        const bytes = new Uint8Array(buffer); let binary = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        state.attachments.push({ name: file.name, mime: file.type || 'application/octet-stream', base64: btoa(binary) }); renderAttachments();
+      });
+    } else if (ext === 'docx' || ext === 'pdf') {
       file.arrayBuffer().then((buffer) => {
         const bytes = new Uint8Array(buffer);
         let binary = '';
@@ -429,6 +450,43 @@ function renderAttachments() {
     renderAttachments();
   }));
 }
+
+$('#providerSelect').addEventListener('change', () => {
+  const api = $('#providerSelect').value === 'openai-compatible';
+  $('#apiSettings').classList.toggle('hidden', !api);
+  $('#modelSelect').classList.toggle('hidden', api);
+  $('#refreshModels').classList.toggle('hidden', api);
+  $('#modelNote').textContent = api ? 'OpenAI-compatible APIs include OpenAI, OpenRouter, LM Studio, vLLM, and compatible gateways.' : 'Switch models any time. Models come from your Ollama library.';
+  localStorage.setItem('oasis-provider', $('#providerSelect').value);
+});
+$('#apiBaseUrl').value = localStorage.getItem('oasis-api-base') || 'https://api.openai.com/v1';
+$('#apiModel').value = localStorage.getItem('oasis-api-model') || '';
+$('#transcriptionModel').value = localStorage.getItem('oasis-transcription-model') || '';
+$('#providerSelect').value = localStorage.getItem('oasis-provider') || 'ollama';
+$('#providerSelect').dispatchEvent(new Event('change'));
+$('#apiBaseUrl').addEventListener('change', (event) => localStorage.setItem('oasis-api-base', event.target.value));
+$('#apiModel').addEventListener('change', (event) => localStorage.setItem('oasis-api-model', event.target.value));
+$('#transcriptionModel').addEventListener('change', (event) => localStorage.setItem('oasis-transcription-model', event.target.value));
+
+async function addMediaFile(file) {
+  const buffer = await file.arrayBuffer(); const bytes = new Uint8Array(buffer); let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  state.attachments.push({ name: file.name || 'pasted-image.png', mime: file.type || 'image/png', base64: btoa(binary) }); renderAttachments();
+}
+$('#messageInput').addEventListener('paste', (event) => {
+  const file = [...(event.clipboardData?.items || [])].map((item) => item.getAsFile()).find((item) => item?.type.startsWith('image/'));
+  if (file) { event.preventDefault(); addMediaFile(file); }
+});
+$('#captureScreen').addEventListener('click', async () => {
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    const video = document.createElement('video'); video.srcObject = stream; await video.play();
+    const canvas = document.createElement('canvas'); canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    canvas.getContext('2d').drawImage(video, 0, 0); stream.getTracks().forEach((track) => track.stop());
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (blob) await addMediaFile(new File([blob], `screenshot-${Date.now()}.png`, { type: 'image/png' }));
+  } catch (error) { if (error.name !== 'NotAllowedError') alert(`Screenshot capture failed: ${error.message}`); }
+});
 $('#newChat').addEventListener('click', () => {
   createChat();
   state.attachments = [];

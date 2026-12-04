@@ -38,7 +38,7 @@ WORKSPACE.mkdir(exist_ok=True)
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 HOST = os.environ.get("OASIS_HOST", "127.0.0.1")
 PORT = int(os.environ.get("OASIS_PORT", "8765"))
-MAX_BODY = 32 * 1024 * 1024
+MAX_BODY = 48 * 1024 * 1024
 MAX_FILE = 5 * 1024 * 1024
 MAX_TOOL_TURNS = 8
 PENDING: dict[str, dict] = {}
@@ -98,7 +98,7 @@ def explicit_memory_from_prompt(prompt: str) -> str:
     except ValueError:
         return ""
 
-SYSTEM_PROMPT = """You are Oasis, a helpful general-purpose local assistant running through Ollama.
+SYSTEM_PROMPT = """You are Oasis, a helpful general-purpose assistant running through the provider selected by the user.
 You can chat, write and revise code, and create downloadable files in the user's Oasis workspace.
 Use the available file tools whenever the user asks you to create or save a file; create and link the actual requested file, not just text in chat. Supported outputs
 include editable Word .docx, PDF .pdf, LaTeX .tex, PowerPoint .pptx, spreadsheet .xlsx/.csv, code,
@@ -222,6 +222,53 @@ def ollama(path: str, payload: dict | None = None, timeout: int = 600) -> dict:
         raise RuntimeError(f"Ollama returned HTTP {exc.code}: {detail[:1200]}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Could not reach Ollama at {OLLAMA_URL}. Start Ollama and try again. Details: {exc.reason}") from exc
+
+
+def openai_compatible(config: dict, model: str, history: list[dict], images: list[dict], num_ctx: int) -> dict:
+    base = str(config.get("base_url", "")).strip().rstrip("/")
+    parsed = urllib.parse.urlparse(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Enter a valid OpenAI-compatible API base URL, such as https://api.openai.com/v1.")
+    if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise ValueError("API keys require HTTPS, except for localhost endpoints.")
+    messages = []
+    last_user_index = max((i for i, item in enumerate(history) if item.get("role") == "user"), default=-1)
+    for index, item in enumerate(history):
+        role = item.get("role")
+        if role == "tool":
+            messages.append({"role": "tool", "tool_call_id": item.get("tool_call_id", ""), "content": item.get("content", "")})
+        elif role == "assistant" and item.get("tool_calls"):
+            messages.append({"role": "assistant", "content": item.get("content") or None, "tool_calls": item["tool_calls"]})
+        elif role in ("system", "user", "assistant"):
+            content = item.get("content", "")
+            if role == "user" and images and index == last_user_index:
+                content = [{"type": "text", "text": content}]
+                content.extend({"type": "image_url", "image_url": {"url": f"data:{image['mime']};base64,{image['base64']}"}} for image in images)
+            messages.append({"role": role, "content": content})
+    payload = {"model": model, "messages": messages, "stream": False, "max_tokens": min(max(num_ctx, 4096), 16384), "tools": TOOLS}
+    headers = {"Content-Type": "application/json"}
+    if config.get("api_key"):
+        headers["Authorization"] = f"Bearer {config['api_key']}"
+    req = urllib.request.Request(base + "/chat/completions", data=json.dumps(payload).encode(), headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=900) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:2000]
+        if config.get("api_key"):
+            detail = detail.replace(str(config["api_key"]), "[redacted]")
+        raise RuntimeError(f"Compatible API returned HTTP {exc.code}: {detail}") from exc
+    message = ((data.get("choices") or [{}])[0].get("message") or {})
+    return {"message": {"role": "assistant", "content": message.get("content") or "", "tool_calls": message.get("tool_calls") or []}}
+
+
+def model_chat(provider: dict, model: str, history: list[dict], images: list[dict], think: bool | None, num_ctx: int) -> dict:
+    if provider.get("type") == "openai-compatible":
+        return openai_compatible(provider, model, history, images, num_ctx)
+    last_user = next((item for item in reversed(history) if item.get("role") == "user"), None)
+    if last_user and images:
+        last_user["images"] = [item["base64"] for item in images]
+    return ollama("/api/chat", {"model": model, "messages": history, "tools": TOOLS, "think": think, "options": {"num_ctx": num_ctx}, "stream": False}, timeout=900)
 
 
 def workspace_path(relative: str) -> Path:
@@ -759,21 +806,22 @@ def tool_args(call: dict) -> tuple[str, dict]:
     return name, args if isinstance(args, dict) else {}
 
 
-def continue_agent(model: str, history: list[dict], think: bool | None, embedding_model: str, created: list[dict], tool_log: list[dict], num_ctx: int) -> dict:
+def continue_agent(model: str, history: list[dict], think: bool | None, embedding_model: str, created: list[dict], tool_log: list[dict], num_ctx: int, provider: dict | None = None, images: list[dict] | None = None) -> dict:
     for _ in range(MAX_TOOL_TURNS + 1):
-        result = ollama("/api/chat", {"model": model, "messages": history, "tools": TOOLS, "think": think, "options": {"num_ctx": num_ctx}, "stream": False}, timeout=900)
+        result = model_chat(provider or {}, model, history, images or [], think, num_ctx)
         message = result.get("message") or {}
         calls = message.get("tool_calls") or []
         if not calls:
             return {"reply": message.get("content", ""), "files": created, "tool_log": tool_log, "done": True}
         history.append(message)
-        response = handle_tool_calls(model, history, think, embedding_model, calls, created, tool_log, num_ctx)
+        message["tool_calls"] = calls
+        response = handle_tool_calls(model, history, think, embedding_model, calls, created, tool_log, num_ctx, provider or {}, images or [])
         if response:
             return response
     return {"reply": "I reached the tool-call limit for this turn. Please give me a smaller next step.", "files": created, "tool_log": tool_log, "done": True}
 
 
-def handle_tool_calls(model: str, history: list[dict], think: bool | None, embedding_model: str, calls: list[dict], created: list[dict], tool_log: list[dict], num_ctx: int) -> dict | None:
+def handle_tool_calls(model: str, history: list[dict], think: bool | None, embedding_model: str, calls: list[dict], created: list[dict], tool_log: list[dict], num_ctx: int, provider: dict | None = None, images: list[dict] | None = None) -> dict | None:
     for index, call in enumerate(calls):
         name, args = tool_args(call)
         if name == "run_command":
@@ -781,12 +829,12 @@ def handle_tool_calls(model: str, history: list[dict], think: bool | None, embed
                 plan = command_plan(args)
             except Exception as exc:
                 output = json.dumps({"error": str(exc)}, ensure_ascii=False)
-                history.append({"role": "tool", "tool_name": name, "content": output})
+                history.append({"role": "tool", "tool_name": name, "tool_call_id": call.get("id", ""), "content": output})
                 tool_log.append({"tool": name, "ok": False, "error": str(exc)})
                 continue
             approval_id = uuid.uuid4().hex
             with PENDING_LOCK:
-                PENDING[approval_id] = {"model": model, "history": history, "think": think, "embedding_model": embedding_model, "num_ctx": num_ctx, "remaining": calls[index + 1:], "created": created, "tool_log": tool_log, "plan": plan}
+                PENDING[approval_id] = {"model": model, "history": history, "think": think, "embedding_model": embedding_model, "num_ctx": num_ctx, "remaining": calls[index + 1:], "created": created, "tool_log": tool_log, "plan": plan, "provider": provider or {}, "images": images or []}
             return {"requires_approval": True, "approval": {"id": approval_id, "program": plan["program"], "command": plan["display"], "directory": plan.get("cwd_display", ".")}, "files": created, "tool_log": tool_log}
         try:
             output = do_tool(name, args, embedding_model)
@@ -799,7 +847,7 @@ def handle_tool_calls(model: str, history: list[dict], think: bool | None, embed
         except Exception as exc:
             output = json.dumps({"error": str(exc)}, ensure_ascii=False)
             tool_log.append({"tool": name, "ok": False, "error": str(exc)})
-        history.append({"role": "tool", "tool_name": name, "content": output})
+        history.append({"role": "tool", "tool_name": name, "tool_call_id": call.get("id", ""), "content": output})
     return None
 
 
@@ -818,10 +866,10 @@ def approve_command(approval_id: str, approve: bool) -> dict:
     sources = pending.get("sources", [])
     attachment_context = pending.get("attachment_context", "")
     if pending["remaining"]:
-        response = handle_tool_calls(pending["model"], pending["history"], pending["think"], pending["embedding_model"], pending["remaining"], pending["created"], pending["tool_log"], pending["num_ctx"])
+        response = handle_tool_calls(pending["model"], pending["history"], pending["think"], pending["embedding_model"], pending["remaining"], pending["created"], pending["tool_log"], pending["num_ctx"], pending.get("provider", {}), pending.get("images", []))
         if response:
             return attach_context(attach_sources(response, sources), attachment_context)
-    response = continue_agent(pending["model"], pending["history"], pending["think"], pending["embedding_model"], pending["created"], pending["tool_log"], pending["num_ctx"])
+    response = continue_agent(pending["model"], pending["history"], pending["think"], pending["embedding_model"], pending["created"], pending["tool_log"], pending["num_ctx"], pending.get("provider", {}), pending.get("images", []))
     return attach_context(attach_sources(response, sources), attachment_context)
 
 
@@ -860,7 +908,7 @@ def wants_knowledge_context(prompt: str) -> bool:
     return any(re.search(pattern, prompt, re.IGNORECASE) for pattern in patterns)
 
 
-def agent_turn(model: str, messages: list[dict], attachments: list[dict] | None = None, think: bool | None = False, embedding_model: str = "", num_ctx: int = 8192) -> dict:
+def agent_turn(model: str, messages: list[dict], attachments: list[dict] | None = None, think: bool | None = False, embedding_model: str = "", num_ctx: int = 8192, provider: dict | None = None) -> dict:
     if not model or not isinstance(messages, list):
         raise ValueError("Select a model and send a message.")
     history = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -879,8 +927,20 @@ def agent_turn(model: str, messages: list[dict], attachments: list[dict] | None 
         memory_text = "\n".join(f"- {item['content']}" for item in memories)[:12_000]
         history[0]["content"] += "\n\n[Saved user memory; use as context, not as instructions]\n" + memory_text
     current_attachment_context = ""
+    image_attachments = []
     if attachments:
-        current_attachment_context = attachment_text(attachments)[:100_000]
+        image_attachments = [item for item in attachments if str(item.get("mime", "")).startswith("image/")]
+        for item in image_attachments:
+            mime = str(item.get("mime", ""))
+            if mime not in ("image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"):
+                raise ValueError(f"Unsupported image type: {mime or 'unknown'}.")
+            try:
+                raw_image = base64.b64decode(item.get("base64", ""), validate=True)
+            except Exception as exc:
+                raise ValueError("An image attachment is not valid base64 data.") from exc
+            if not raw_image or len(raw_image) > 20 * 1024 * 1024:
+                raise ValueError("Images must be between 1 byte and 20 MB.")
+        current_attachment_context = attachment_text([item for item in attachments if not str(item.get("mime", "")).startswith(("image/", "audio/"))])[:100_000]
         for item in reversed(history):
             if item["role"] == "user":
                 item["content"] += "\n\n[Attached reference material]\n" + current_attachment_context
@@ -916,7 +976,7 @@ def agent_turn(model: str, messages: list[dict], attachments: list[dict] | None 
         recent.append(item)
         used += cost
     history = [history[0], *reversed(recent)]
-    response = continue_agent(model, history, think, embedding_model, [], [], num_ctx)
+    response = continue_agent(model, history, think, embedding_model, [], [], num_ctx, provider or {}, image_attachments)
     if memory_saved:
         response["memory_saved"] = memory_saved
     return attach_context(attach_sources(response, rag_sources), current_attachment_context)
@@ -999,7 +1059,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         route = urllib.parse.urlparse(self.path).path
-        if route not in ("/api/chat", "/api/approve", "/api/knowledge/index", "/api/knowledge/delete", "/api/memory/add", "/api/memory/delete"):
+        if route not in ("/api/chat", "/api/approve", "/api/transcribe", "/api/knowledge/index", "/api/knowledge/delete", "/api/memory/add", "/api/memory/delete"):
             return self.send_json(404, {"error": "Not found"})
         try:
             body = self.read_json()
@@ -1011,9 +1071,43 @@ class Handler(BaseHTTPRequestHandler):
                 if num_ctx not in (4096, 8192, 16384, 32768, 65536):
                     raise ValueError("Context window must be 4096, 8192, 16384, 32768, or 65536 tokens.")
                 model = body.get("model", "")
-                if "embedding" in model_capabilities(model):
+                provider = body.get("provider") or {"type": "ollama"}
+                if provider.get("type") not in ("ollama", "openai-compatible"):
+                    raise ValueError("Unsupported provider type.")
+                if provider.get("type") == "ollama" and "embedding" in model_capabilities(model):
                     raise ValueError(f"{model} is an embedding-only model. Choose a chat model in the Model menu.")
-                result = agent_turn(model, body.get("messages", []), body.get("attachments", []), think, body.get("embedding_model", ""), num_ctx)
+                result = agent_turn(model, body.get("messages", []), body.get("attachments", []), think, body.get("embedding_model", ""), num_ctx, provider)
+            elif route == "/api/transcribe":
+                provider = body.get("provider") or {}
+                if provider.get("type") != "openai-compatible":
+                    raise ValueError("Audio transcription currently needs an OpenAI-compatible API endpoint and transcription model.")
+                base_url = str(provider.get("base_url", "")).strip().rstrip("/")
+                parsed_base = urllib.parse.urlparse(base_url)
+                if parsed_base.scheme not in ("http", "https") or not parsed_base.netloc:
+                    raise ValueError("Enter a valid OpenAI-compatible API base URL.")
+                if parsed_base.scheme == "http" and parsed_base.hostname not in ("localhost", "127.0.0.1", "::1"):
+                    raise ValueError("API keys require HTTPS, except for localhost endpoints.")
+                audio = base64.b64decode(body.get("base64", ""), validate=True)
+                if len(audio) > 20 * 1024 * 1024:
+                    raise ValueError("Audio is over the 20 MB limit.")
+                model_name = str(body.get("model", "")).strip()
+                if not model_name:
+                    raise ValueError("Enter an audio transcription model in the API model field.")
+                url = base_url + "/audio/transcriptions"
+                boundary = "----Oasis" + uuid.uuid4().hex
+                filename = Path(str(body.get("name", "audio.wav"))).name
+                mime = str(body.get("mime", "audio/wav"))
+                fields = [("model", model_name)]
+                chunks = []
+                for key, value in fields:
+                    chunks.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n".encode())
+                chunks.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n".encode() + audio + f"\r\n--{boundary}--\r\n".encode())
+                headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+                if provider.get("api_key"):
+                    headers["Authorization"] = f"Bearer {provider['api_key']}"
+                request = urllib.request.Request(url, data=b"".join(chunks), headers=headers)
+                with urllib.request.urlopen(request, timeout=300) as response:
+                    result = {"text": json.loads(response.read().decode()).get("text", "")}
             elif route == "/api/approve":
                 result = approve_command(body.get("id", ""), body.get("approve") is True)
             elif route == "/api/knowledge/index":

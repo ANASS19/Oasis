@@ -15,7 +15,7 @@
 
 ---
 
-**Oasis is a local-first AI workspace for Ollama.** Chat with your installed models, remember personal preferences across conversations, search your documents, research the web, create downloadable files, and work with code from one browser interface.
+**Oasis is a local-first AI workspace for Ollama and OpenAI-compatible APIs.** Chat with models from different environments, remember personal preferences across conversations, search your documents, research the web, create downloadable files, and work with code from one browser interface.
 
 Created and maintained by **[Anass Nassiri (ANASS19)](https://github.com/ANASS19)**.
 
@@ -26,6 +26,8 @@ Created and maintained by **[Anass Nassiri (ANASS19)](https://github.com/ANASS19
 | Area | Included |
 |---|---|
 | Chat with local models | Discover Ollama models and select chat models separately from embedding models |
+| Connect API providers | Use OpenAI-compatible endpoints such as OpenAI, OpenRouter, LM Studio, vLLM, or compatible gateways |
+| Work with media | Attach images, paste screenshots, capture a screen, and transcribe audio through a compatible transcription API |
 | Keep useful memory | Save stable preferences and facts locally; inspect, add, and delete them in the Memory panel |
 | Ask about your files | Attach documents to a chat or index PDF, DOCX, and text/code files for local RAG |
 | Research the web | Search public pages, fetch sources, and ask for multi-step, cited summaries |
@@ -36,7 +38,7 @@ Created and maintained by **[Anass Nassiri (ANASS19)](https://github.com/ANASS19
 
 ```mermaid
 flowchart LR
-  You[You] --> Chat[Chat with an Ollama model]
+  You[You] --> Chat[Ollama or compatible API model]
   Chat --> Memory[Local memory]
   Chat --> RAG[Local document search]
   Chat --> Web[Public web search]
@@ -46,7 +48,7 @@ flowchart LR
   Approval --> Run[Run approved command]
 ```
 
-Chat and embeddings use the Ollama endpoint configured on your machine. Oasis separates embedding-only models from chat models. The recommended multilingual embedding option is `qwen3-embedding:8b`; smaller models such as `qwen3-embedding:0.6b` use less memory. Use the same embedding model when indexing and retrieving a collection.
+Ollama is the default provider. Choose **OpenAI-compatible API** to enter a base URL and model ID for a hosted API or a local server such as LM Studio or vLLM. The API key remains in browser memory and is sent only to that endpoint; it is not saved with chat history. Use HTTPS for remote endpoints. Ollama separates embedding-only models from chat models. The recommended multilingual embedding option is `qwen3-embedding:8b`; smaller models such as `qwen3-embedding:0.6b` use less memory. RAG indexing and retrieval currently use Ollama embeddings.
 
 ## Quick start
 
@@ -78,7 +80,7 @@ To stop the server, focus its PowerShell window and press `Ctrl+C`. Ollama remai
 
 ### Chat, context, and memory
 
-Start a conversation and select a thinking setting and context size in the sidebar. Chat history stays in the browser and keeps the latest eight conversations. For a stable fact or preference to carry into later chats, say **“Remember that …”** or add it in the **Memory** panel. Memory is stored in the local SQLite database and can be reviewed or removed there.
+Start a conversation, select a provider, thinking setting, and context size in the sidebar. Chat history stays in the browser and keeps the latest eight conversations. For a stable fact or preference to carry into later chats, say **“Remember that …”** or add it in the **Memory** panel. Memory is stored in the local SQLite database and can be reviewed or removed there. Attach images to vision-capable models, paste an image into the composer, or use the screenshot button to select a screen/window/tab. Audio uploads are transcribed using the configured compatible transcription endpoint and model; set that model ID in the provider settings.
 
 ### Create files
 
@@ -102,10 +104,10 @@ Command approval is not an operating-system sandbox: approved Python, Node, npm,
 
 - The server binds to `127.0.0.1` and has no authentication. Do not expose it to a public or shared network.
 - Chat history is stored in this browser. Saved memories and the RAG index are stored in the local SQLite database; generated files stay in `workspace/`.
-- The default Ollama endpoint is local. A remote `OLLAMA_URL` sends prompts, attachments, and retrieved text to that endpoint.
-- Web searches send query text to Bing. Fetching a page contacts that site, and retrieved web text is sent to the configured Ollama model.
+- The default Ollama endpoint is local. A remote `OLLAMA_URL` sends prompts, attachments, and retrieved text to that endpoint. Selecting an API provider sends conversation content and attachments to its configured endpoint.
+- Web searches send query text to Bing. Fetching a page contacts that site, and retrieved web text is sent to the selected model provider.
 - File tools are restricted to `workspace/`. Approved command execution is not isolated from your Windows account.
-- The app does not OCR scanned PDFs or index image/audio content. Generated content and research summaries can be wrong; review them before use.
+- The app does not OCR scanned PDFs or index image/audio content. Audio transcription requires a compatible transcription API. Generated content and research summaries can be wrong; review them before use.
 
 ## Development
 
@@ -114,11 +116,12 @@ Command approval is not an operating-system sandbox: approved Python, Node, npm,
 - `setup.ps1` creates `.venv` and installs the packages listed in `requirements.txt`.
 - `workspace/`, `.venv/`, local memory/RAG databases, and secrets are excluded from Git.
 
-Run the local checks with Python compilation and JavaScript syntax validation:
+Run the local checks with Python compilation, JavaScript syntax validation, and provider adapter tests:
 
 ```powershell
 .\.venv\Scripts\python.exe -m py_compile server.py
 node --check app.js
+python -m unittest discover -s tests -v
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and contribution guidance.
