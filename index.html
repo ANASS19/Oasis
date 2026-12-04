@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101114">
+  <title>Oasis — Local AI workspace</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="Oasis home"><span class="brand-mark">o</span><span>oasis</span></a>
+      <button id="newChat" class="new-chat"><span>＋</span> New chat</button>
+      <div class="side-label">MODEL</div>
+      <div class="model-row"><select id="modelSelect" aria-label="Choose an Ollama model"></select><button id="refreshModels" class="icon-button" title="Refresh Ollama models">↻</button></div>
+      <div id="modelNote" class="model-note">Using models installed in your Ollama library.</div>
+      <div class="side-label">THINKING</div>
+      <select id="thinkSelect" class="thinking-select" aria-label="Thinking output"><option value="false">Off · faster replies</option><option value="null">Model default</option><option value="true">On</option></select>
+      <div class="side-label">CONTEXT WINDOW</div>
+      <select id="contextSelect" class="thinking-select" aria-label="Context window"><option value="8192">8K · quick chat</option><option value="16384">16K · balanced</option><option value="32768">32K · long documents</option><option value="65536">64K · long coding tasks</option></select>
+      <div class="side-label">RECENT CHATS <button id="clearChats" class="text-button" title="Clear chat history">⌫</button></div>
+      <div id="chatList" class="chat-list"><div class="empty-files">No chats yet.</div></div>
+      <div class="side-label files-heading">WORKSPACE FILES <button id="refreshFiles" class="text-button" title="Refresh files">↻</button></div>
+      <div class="file-note">Files the agent creates are saved here and can be downloaded.</div>
+      <div id="fileList" class="file-list"><div class="empty-files">No generated files yet.</div></div>
+      <div class="side-label files-heading">KNOWLEDGE BASE <button id="refreshKnowledge" class="text-button" title="Refresh indexed documents">↻</button></div>
+      <label class="side-caption" for="embeddingSelect">Embedding model</label>
+      <select id="embeddingSelect" class="thinking-select" aria-label="Embedding model"></select>
+      <div class="knowledge-actions"><button id="indexKnowledge" class="index-button">＋ Index documents</button><input id="knowledgeInput" type="file" multiple accept=".pdf,.docx,.txt,.md,.csv,.json,.py,.js,.ts,.html,.css,.xml" hidden></div>
+      <div id="knowledgeStatus" class="file-note"></div>
+      <div id="knowledgeList" class="file-list"><div class="empty-files">No indexed documents yet.</div></div>
+      <div class="side-label files-heading">MEMORY <button id="refreshMemory" class="text-button" title="Refresh saved memories">↻</button></div>
+      <div class="file-note">Personal facts and preferences for future chats. Stored locally.</div>
+      <textarea id="memoryInput" class="thinking-select" rows="2" maxlength="2000" placeholder="Add a fact or preference to remember"></textarea>
+      <button id="saveMemory" class="index-button">＋ Save memory</button>
+      <div id="memoryStatus" class="file-note" aria-live="polite"></div>
+      <div id="memoryList" class="file-list"><div class="empty-files">No saved memories.</div></div>
+      <div class="sidebar-bottom"><span class="status-dot"></span><span id="connectionStatus">Connecting to Ollama…</span></div>
+    </aside>
+
+    <main class="main-panel">
+      <header class="topbar"><div class="mobile-brand"><span class="brand-mark">o</span> oasis</div><div class="topbar-caption">Private, local-first assistant</div><a class="workspace-link" href="/api/files" target="_blank">Workspace</a></header>
+      <section id="welcome" class="welcome">
+        <div class="welcome-orb">✳</div>
+        <p class="eyebrow">YOUR LOCAL AI WORKSPACE</p>
+        <h1>What would you like<br>to make today?</h1>
+        <p class="welcome-copy">Chat with any model in Ollama. Ask Oasis to write code, draft a letter, or create a file you can download.</p>
+        <div class="suggestions">
+          <button class="suggestion" data-prompt="Help me plan my week. Ask me what commitments I have, then make a practical schedule."><span>◷</span><b>Plan my week</b><small>Work out a schedule together</small></button>
+          <button class="suggestion" data-prompt="Help me create a professional motivation letter. Ask me for the job description and the experience or details you need before writing it. Save the finished letter as a Word document."><span>✉</span><b>Write a motivation letter</b><small>Draft it and save a .docx file</small></button>
+          <button class="suggestion" data-prompt="Help me create a small Python program. First ask what I want it to do, then create the finished .py file in the workspace."><span>⌘</span><b>Create a program</b><small>Turn an idea into a code file</small></button>
+          <button class="suggestion" data-prompt="I want to create or improve my CV. Ask me for the information you need, do not invent facts, and save the finished CV as an editable Word document."><span>▤</span><b>Build my CV</b><small>Make an editable Word document</small></button>
+        </div>
+      </section>
+
+      <section id="conversation" class="conversation" aria-live="polite"></section>
+
+      <div class="composer-area">
+        <div id="approvalBox" class="approval-box hidden"></div>
+        <div id="working" class="working hidden"><span class="spinner"></span><span id="workingText">Thinking…</span></div>
+        <form id="chatForm" class="composer">
+          <div id="attachmentBar" class="attachment-bar hidden"></div>
+          <textarea id="messageInput" rows="1" placeholder="Message Oasis…" aria-label="Message Oasis"></textarea>
+          <div class="composer-footer"><div class="composer-left"><label class="attach-button" title="Attach text, code, PDF, or Word documents">＋<input id="fileInput" type="file" multiple accept=".txt,.md,.csv,.json,.py,.js,.ts,.html,.css,.xml,.docx,.pdf"></label><span class="composer-hint">Enter to send · Shift + Enter for a new line</span></div><button id="sendButton" class="send-button" type="submit" aria-label="Send message">↑</button></div>
+        </form>
+        <div class="privacy-note">Chat and files stay local. Web searches send your query to Bing; retrieved text goes to Ollama.</div>
+      </div>
+    </main>
+  </div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

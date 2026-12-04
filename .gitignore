@@ -1,0 +1,35 @@
+# Python and local environment
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+build/
+dist/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+token.json
+secrets/
+
+# Local data, generated files, and logs
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.db
+*.log
+workspace/*
+!workspace/.gitkeep
+
+# Model weights and archives
+*.gguf
+*.safetensors
+*.pt
+*.pth
+*.bin
+*.zip

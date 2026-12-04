@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="title description">
+  <!-- SPDX-FileCopyrightText: 2026 Anass Nassiri; SPDX-License-Identifier: MIT -->
+  <title id="title">Oasis - local-first AI workspace</title>
+  <desc id="description">A local AI workspace for chat, personal memory, document retrieval, research, and files. A navy and cyan workflow graphic emphasizes local control.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#07101e"/><stop offset="1" stop-color="#112840"/></linearGradient>
+    <linearGradient id="cyan"><stop stop-color="#2f7fee"/><stop offset="1" stop-color="#69d6f5"/></linearGradient>
+    <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse"><path d="M30 0H0V30" fill="none" stroke="#86bcff" stroke-opacity=".035"/></pattern>
+  </defs>
+  <rect x="1" y="1" width="1198" height="338" rx="20" fill="url(#bg)" stroke="#294967"/>
+  <rect x="1" y="1" width="1198" height="338" rx="20" fill="url(#grid)"/>
+  <path d="M56 1H1144" stroke="#5ac8f0" stroke-opacity=".6"/>
+  <g font-family="Segoe UI,Arial,sans-serif">
+    <text x="56" y="53" font-size="12" font-weight="600" letter-spacing="3" fill="#72dafa">LOCAL-FIRST AI WORKSPACE</text>
+    <rect x="56" y="88" width="58" height="58" rx="15" fill="url(#cyan)"/>
+    <text x="72" y="130" font-size="39" font-weight="750" fill="#fff">O</text>
+    <text x="132" y="138" font-size="58" font-weight="700" letter-spacing="-1.5" fill="#f0f7ff">Oasis</text>
+    <text x="56" y="191" font-size="24" font-weight="600" fill="#e0edff">Your models. Your files. Your local workspace.</text>
+    <text x="56" y="225" font-size="16" fill="#a4bbd5">Chat · memory · RAG · research · file creation · coding tools</text>
+    <g fill="#132b45" stroke="#2d5276"><rect x="56" y="265" width="102" height="32" rx="8"/><rect x="171" y="265" width="95" height="32" rx="8"/><rect x="279" y="265" width="107" height="32" rx="8"/><rect x="399" y="265" width="103" height="32" rx="8"/></g>
+    <g fill="#acd4ff" font-size="11" font-weight="600" letter-spacing="1.5"><text x="73" y="286">CHAT</text><text x="191" y="286">RETRIEVE</text><text x="302" y="286">RESEARCH</text><text x="423" y="286">CREATE</text></g>
+    <g transform="translate(636 42)">
+      <rect width="508" height="258" rx="16" fill="#0b192b" stroke="#305577"/>
+      <circle cx="23" cy="22" r="3" fill="#63d8f2"/><circle cx="36" cy="22" r="3" fill="#477ead"/><circle cx="49" cy="22" r="3" fill="#335573"/>
+      <text x="300" y="26" font-size="10" letter-spacing="1.6" fill="#81a6ce">WORKSPACE / LOCAL CONTROL</text>
+      <path d="M1 42H507" stroke="#233d58"/>
+      <rect x="22" y="60" width="464" height="54" rx="9" fill="#11253d"/>
+      <text x="38" y="80" font-size="9" letter-spacing="1.5" fill="#7099c5">YOUR MODEL</text>
+      <text x="38" y="101" font-size="14" fill="#d9e9fc">Local chat + tools</text>
+      <g fill="#10243b" stroke="#2e5276"><rect x="22" y="135" width="136" height="88" rx="11"/><rect x="186" y="135" width="136" height="88" rx="11"/><rect x="350" y="135" width="136" height="88" rx="11"/></g>
+      <g fill="none" stroke="#68cbee" stroke-width="1.7"><ellipse cx="90" cy="157" rx="18" ry="6"/><path d="M72 157V177C72 185 108 185 108 177V157 M72 167C72 175 108 175 108 167"/><path d="M160 178H183 M324 178H347"/></g>
+      <path d="M249 150V181L257 173L264 185L271 181L264 169H276Z" fill="#9bc8ff"/>
+      <circle cx="418" cy="168" r="19" fill="#103e45" stroke="#65dcca"/>
+      <path d="m408 168 7 7 13-14" fill="none" stroke="#7be5d4" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <g font-size="10" letter-spacing="1.3" fill="#8eb4db"><text x="65" y="208">MEMORY + RAG</text><text x="221" y="208">TOOLS</text><text x="385" y="208">FILES</text></g>
+      <text x="23" y="245" font-size="10" letter-spacing="1.4" fill="#6489af">LOCAL CONTEXT / USER REVIEW / DOWNLOADS</text>
+    </g>
+  </g>
+</svg>
