@@ -29,6 +29,7 @@ Created and maintained by **[Anass Nassiri (ANASS19)](https://github.com/ANASS19
 | Keep control of model choice | Point the harness at community models and compatible chat endpoints; model capabilities depend on the selected runtime and model |
 | Work with media | Attach images, paste screenshots, capture a screen, and transcribe audio through a compatible transcription API |
 | Inspect performance | Watch streamed token rate, time to first token, token counts, model load time, and estimated model FLOP/s |
+| Stay in control | Stop a running model request, clear chat history, or start fresh by clearing browser chats and saved memories |
 | Keep useful memory | Save stable preferences and facts locally; inspect, add, and delete them in the Memory panel |
 | Ask about your files | Attach documents to a chat or index PDF, DOCX, and text/code files for local RAG |
 | Research the web | Search public pages, fetch sources, and ask for multi-step, cited summaries |
@@ -93,6 +94,8 @@ To stop the server, focus its PowerShell window and press `Ctrl+C`. Your model r
 ### Chat, context, and memory
 
 Start a conversation, select a provider, thinking setting, and context size in the sidebar. Chat history stays in the browser and keeps the latest eight conversations. For a stable fact or preference to carry into later chats, say **“Remember that …”** or add it in the **Memory** panel. Memory is stored in the local SQLite database and can be reviewed or removed there. Attach images to vision-capable models, paste an image into the composer, or use the screenshot button to select a screen/window/tab. Audio uploads are transcribed using the configured compatible transcription endpoint and model; set that model ID in the provider settings.
+
+Use **Stop** while a model is generating to interrupt its active response. **Start fresh** clears chat history saved in this browser and all Oasis memories after confirmation; it leaves indexed knowledge documents and generated workspace files intact.
 
 While a model responds, the performance strip shows a live token-rate estimate. Ollama’s final token counts and model-load/evaluation timings replace the estimates when available. Compatible APIs report usage when their stream includes it; otherwise Oasis labels token counts as estimates. The TFLOP/s figure estimates dense-equivalent model computation from parameter count and output rate. It does not measure GPU capacity or hardware utilization, and can overstate active work for mixture-of-experts models.
 

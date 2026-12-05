@@ -45,7 +45,52 @@ PENDING: dict[str, dict] = {}
 PENDING_LOCK = threading.Lock()
 KNOWLEDGE_DB = ROOT / "knowledge.sqlite3"
 METRICS_LOCK = threading.Lock()
+STOP_LOCK = threading.Lock()
+STOP_EVENTS: dict[str, threading.Event] = {}
+ACTIVE_RESPONSES: dict[str, object] = {}
 METRICS: dict = {"active": False, "model": "", "started": 0.0, "first_token": None, "generated_tokens": 0, "prompt_tokens": None, "elapsed_seconds": 0.0, "tokens_per_second": 0.0, "load_seconds": None, "compute_tflops_estimate": None, "token_count_source": "estimate"}
+
+
+class GenerationStopped(Exception):
+    """Raised when the user stops the active model request."""
+
+
+def cancelled(request_id: str) -> bool:
+    with STOP_LOCK:
+        event = STOP_EVENTS.get(request_id)
+    return bool(event and event.is_set())
+
+
+def register_response(request_id: str, response: object) -> None:
+    with STOP_LOCK:
+        event = STOP_EVENTS.get(request_id)
+        if event and event.is_set():
+            response.close()
+            raise GenerationStopped()
+        ACTIVE_RESPONSES[request_id] = response
+
+
+def unregister_response(request_id: str) -> None:
+    with STOP_LOCK:
+        ACTIVE_RESPONSES.pop(request_id, None)
+
+
+def stop_generation(request_id: str) -> bool:
+    with STOP_LOCK:
+        event = STOP_EVENTS.get(request_id)
+        response = ACTIVE_RESPONSES.get(request_id)
+        if not event:
+            return False
+        event.set()
+    if response:
+        try:
+            response.close()
+        except Exception:
+            pass
+    with METRICS_LOCK:
+        if METRICS.get("request_id") == request_id:
+            METRICS["stopped"] = True
+    return True
 
 
 def estimate_tokens(text: str) -> int:
@@ -66,11 +111,19 @@ def model_parameter_billions(model_name: str, provider_type: str) -> float | Non
         return None
 
 
-def metrics_start(model: str, provider_type: str) -> None:
+def metrics_start(model: str, provider_type: str, request_id: str = "") -> None:
     global METRICS
+    request_id = request_id or uuid.uuid4().hex
+    with STOP_LOCK:
+        STOP_EVENTS[request_id] = threading.Event()
+        while len(STOP_EVENTS) > 16:
+            STOP_EVENTS.pop(next(iter(STOP_EVENTS)))
+    with METRICS_LOCK:
+        METRICS = {"active": True, "model": model, "request_id": request_id, "started": time.monotonic(), "first_token": None, "text": "", "generated_tokens": 0, "prompt_tokens": None, "reported_output_tokens": 0, "reported_prompt_tokens": 0, "reported_generation_seconds": 0.0, "elapsed_seconds": 0.0, "tokens_per_second": 0.0, "time_to_first_token_seconds": None, "load_seconds": None, "compute_tflops_estimate": None, "parameter_billions": None, "token_count_source": "live estimate", "stopped": False}
     params = model_parameter_billions(model, provider_type)
     with METRICS_LOCK:
-        METRICS = {"active": True, "model": model, "started": time.monotonic(), "first_token": None, "text": "", "generated_tokens": 0, "prompt_tokens": None, "reported_output_tokens": 0, "reported_prompt_tokens": 0, "reported_generation_seconds": 0.0, "elapsed_seconds": 0.0, "tokens_per_second": 0.0, "time_to_first_token_seconds": None, "load_seconds": None, "compute_tflops_estimate": None, "parameter_billions": params, "token_count_source": "live estimate"}
+        if METRICS.get("request_id") == request_id:
+            METRICS["parameter_billions"] = params
 
 
 def metrics_chunk(text: str) -> None:
@@ -332,7 +385,7 @@ def ollama(path: str, payload: dict | None = None, timeout: int = 600) -> dict:
         raise RuntimeError(f"Could not reach Ollama at {OLLAMA_URL}. Start Ollama and try again. Details: {exc.reason}") from exc
 
 
-def ollama_chat_stream(payload: dict) -> tuple[dict, dict]:
+def ollama_chat_stream(payload: dict, request_id: str = "") -> tuple[dict, dict]:
     payload = {**payload, "stream": True}
     request = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
     text = ""
@@ -340,10 +393,15 @@ def ollama_chat_stream(payload: dict) -> tuple[dict, dict]:
     usage: dict = {}
     try:
         with urllib.request.urlopen(request, timeout=900) as response:
+            register_response(request_id, response)
             for raw_line in response:
+                if cancelled(request_id):
+                    raise GenerationStopped()
                 if not raw_line.strip():
                     continue
                 chunk = json.loads(raw_line.decode("utf-8"))
+                if chunk.get("error"):
+                    raise RuntimeError(f"Ollama returned an error: {chunk['error']}")
                 piece = chunk.get("message") or {}
                 content = piece.get("content") or ""
                 if content:
@@ -358,17 +416,35 @@ def ollama_chat_stream(payload: dict) -> tuple[dict, dict]:
                         "generation_seconds": (chunk.get("eval_duration") or 0) / 1_000_000_000,
                         "load_seconds": (chunk.get("load_duration") or 0) / 1_000_000_000,
                     }
+    except GenerationStopped:
+        raise
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:1200]
         raise RuntimeError(f"Ollama returned HTTP {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
+        if cancelled(request_id):
+            raise GenerationStopped() from exc
         raise RuntimeError(f"Could not reach Ollama at {OLLAMA_URL}. Start Ollama and try again. Details: {exc.reason}") from exc
+    except (OSError, ValueError):
+        if cancelled(request_id):
+            raise GenerationStopped()
+        raise
+    except Exception as exc:
+        if cancelled(request_id):
+            raise GenerationStopped() from exc
+        raise
+    except Exception as exc:
+        if cancelled(request_id):
+            raise GenerationStopped() from exc
+        raise
+    finally:
+        unregister_response(request_id)
     message["content"] = text
     metrics_call_finish(usage)
     return {"message": message}, usage
 
 
-def openai_compatible(config: dict, model: str, history: list[dict], images: list[dict], num_ctx: int) -> tuple[dict, dict]:
+def openai_compatible(config: dict, model: str, history: list[dict], images: list[dict], num_ctx: int, request_id: str = "") -> tuple[dict, dict]:
     base = str(config.get("base_url", "")).strip().rstrip("/")
     parsed = urllib.parse.urlparse(base)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -399,7 +475,10 @@ def openai_compatible(config: dict, model: str, history: list[dict], images: lis
     usage: dict = {}
     try:
         with urllib.request.urlopen(req, timeout=900) as response:
+            register_response(request_id, response)
             for raw_line in response:
+                if cancelled(request_id):
+                    raise GenerationStopped()
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):
                     continue
@@ -428,19 +507,39 @@ def openai_compatible(config: dict, model: str, history: list[dict], images: lis
         if config.get("api_key"):
             detail = detail.replace(str(config["api_key"]), "[redacted]")
         raise RuntimeError(f"Compatible API returned HTTP {exc.code}: {detail}") from exc
+    except GenerationStopped:
+        raise
+    except urllib.error.URLError as exc:
+        if cancelled(request_id):
+            raise GenerationStopped() from exc
+        raise RuntimeError(f"Could not reach the compatible API endpoint: {exc.reason}") from exc
+    except (OSError, ValueError):
+        if cancelled(request_id):
+            raise GenerationStopped()
+        raise
+    except Exception as exc:
+        if cancelled(request_id):
+            raise GenerationStopped() from exc
+        raise
+    except Exception as exc:
+        if cancelled(request_id):
+            raise GenerationStopped() from exc
+        raise
+    finally:
+        unregister_response(request_id)
     message = {"role": "assistant", "content": content, "tool_calls": [tool_calls[index] for index in sorted(tool_calls)]}
     metrics_call_finish(usage)
     return {"message": message}, usage
 
 
-def model_chat(provider: dict, model: str, history: list[dict], images: list[dict], think: bool | None, num_ctx: int) -> tuple[dict, dict]:
+def model_chat(provider: dict, model: str, history: list[dict], images: list[dict], think: bool | None, num_ctx: int, request_id: str = "") -> tuple[dict, dict]:
     metrics_prompt(history)
     if provider.get("type") == "openai-compatible":
-        return openai_compatible(provider, model, history, images, num_ctx)
+        return openai_compatible(provider, model, history, images, num_ctx, request_id)
     last_user = next((item for item in reversed(history) if item.get("role") == "user"), None)
     if last_user and images:
         last_user["images"] = [item["base64"] for item in images]
-    return ollama_chat_stream({"model": model, "messages": history, "tools": TOOLS, "think": think, "options": {"num_ctx": num_ctx}})
+    return ollama_chat_stream({"model": model, "messages": history, "tools": TOOLS, "think": think, "options": {"num_ctx": num_ctx}}, request_id)
 
 
 def workspace_path(relative: str) -> Path:
@@ -978,23 +1077,27 @@ def tool_args(call: dict) -> tuple[str, dict]:
     return name, args if isinstance(args, dict) else {}
 
 
-def continue_agent(model: str, history: list[dict], think: bool | None, embedding_model: str, created: list[dict], tool_log: list[dict], num_ctx: int, provider: dict | None = None, images: list[dict] | None = None) -> dict:
+def continue_agent(model: str, history: list[dict], think: bool | None, embedding_model: str, created: list[dict], tool_log: list[dict], num_ctx: int, provider: dict | None = None, images: list[dict] | None = None, request_id: str = "") -> dict:
     for _ in range(MAX_TOOL_TURNS + 1):
-        result, usage = model_chat(provider or {}, model, history, images or [], think, num_ctx)
+        if cancelled(request_id):
+            raise GenerationStopped()
+        result, usage = model_chat(provider or {}, model, history, images or [], think, num_ctx, request_id)
         message = result.get("message") or {}
         calls = message.get("tool_calls") or []
         if not calls:
             return {"reply": message.get("content", ""), "files": created, "tool_log": tool_log, "done": True, "usage": usage}
         history.append(message)
         message["tool_calls"] = calls
-        response = handle_tool_calls(model, history, think, embedding_model, calls, created, tool_log, num_ctx, provider or {}, images or [])
+        response = handle_tool_calls(model, history, think, embedding_model, calls, created, tool_log, num_ctx, provider or {}, images or [], request_id)
         if response:
             return response
     return {"reply": "I reached the tool-call limit for this turn. Please give me a smaller next step.", "files": created, "tool_log": tool_log, "done": True}
 
 
-def handle_tool_calls(model: str, history: list[dict], think: bool | None, embedding_model: str, calls: list[dict], created: list[dict], tool_log: list[dict], num_ctx: int, provider: dict | None = None, images: list[dict] | None = None) -> dict | None:
+def handle_tool_calls(model: str, history: list[dict], think: bool | None, embedding_model: str, calls: list[dict], created: list[dict], tool_log: list[dict], num_ctx: int, provider: dict | None = None, images: list[dict] | None = None, request_id: str = "") -> dict | None:
     for index, call in enumerate(calls):
+        if cancelled(request_id):
+            raise GenerationStopped()
         name, args = tool_args(call)
         if name == "run_command":
             try:
@@ -1006,7 +1109,7 @@ def handle_tool_calls(model: str, history: list[dict], think: bool | None, embed
                 continue
             approval_id = uuid.uuid4().hex
             with PENDING_LOCK:
-                PENDING[approval_id] = {"model": model, "history": history, "think": think, "embedding_model": embedding_model, "num_ctx": num_ctx, "remaining": calls[index + 1:], "created": created, "tool_log": tool_log, "plan": plan, "provider": provider or {}, "images": images or []}
+                PENDING[approval_id] = {"model": model, "history": history, "think": think, "embedding_model": embedding_model, "num_ctx": num_ctx, "remaining": calls[index + 1:], "created": created, "tool_log": tool_log, "plan": plan, "provider": provider or {}, "images": images or [], "request_id": request_id}
             return {"requires_approval": True, "approval": {"id": approval_id, "program": plan["program"], "command": plan["display"], "directory": plan.get("cwd_display", ".")}, "files": created, "tool_log": tool_log}
         try:
             output = do_tool(name, args, embedding_model)
@@ -1038,10 +1141,10 @@ def approve_command(approval_id: str, approve: bool) -> dict:
     sources = pending.get("sources", [])
     attachment_context = pending.get("attachment_context", "")
     if pending["remaining"]:
-        response = handle_tool_calls(pending["model"], pending["history"], pending["think"], pending["embedding_model"], pending["remaining"], pending["created"], pending["tool_log"], pending["num_ctx"], pending.get("provider", {}), pending.get("images", []))
+        response = handle_tool_calls(pending["model"], pending["history"], pending["think"], pending["embedding_model"], pending["remaining"], pending["created"], pending["tool_log"], pending["num_ctx"], pending.get("provider", {}), pending.get("images", []), pending.get("request_id", ""))
         if response:
             return attach_context(attach_sources(response, sources), attachment_context)
-    response = continue_agent(pending["model"], pending["history"], pending["think"], pending["embedding_model"], pending["created"], pending["tool_log"], pending["num_ctx"], pending.get("provider", {}), pending.get("images", []))
+    response = continue_agent(pending["model"], pending["history"], pending["think"], pending["embedding_model"], pending["created"], pending["tool_log"], pending["num_ctx"], pending.get("provider", {}), pending.get("images", []), pending.get("request_id", ""))
     return attach_context(attach_sources(response, sources), attachment_context)
 
 
@@ -1080,7 +1183,7 @@ def wants_knowledge_context(prompt: str) -> bool:
     return any(re.search(pattern, prompt, re.IGNORECASE) for pattern in patterns)
 
 
-def agent_turn(model: str, messages: list[dict], attachments: list[dict] | None = None, think: bool | None = False, embedding_model: str = "", num_ctx: int = 8192, provider: dict | None = None) -> dict:
+def agent_turn(model: str, messages: list[dict], attachments: list[dict] | None = None, think: bool | None = False, embedding_model: str = "", num_ctx: int = 8192, provider: dict | None = None, request_id: str = "") -> dict:
     if not model or not isinstance(messages, list):
         raise ValueError("Select a model and send a message.")
     history = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -1148,7 +1251,7 @@ def agent_turn(model: str, messages: list[dict], attachments: list[dict] | None 
         recent.append(item)
         used += cost
     history = [history[0], *reversed(recent)]
-    response = continue_agent(model, history, think, embedding_model, [], [], num_ctx, provider or {}, image_attachments)
+    response = continue_agent(model, history, think, embedding_model, [], [], num_ctx, provider or {}, image_attachments, request_id)
     if memory_saved:
         response["memory_saved"] = memory_saved
     return attach_context(attach_sources(response, rag_sources), current_attachment_context)
@@ -1233,11 +1336,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         route = urllib.parse.urlparse(self.path).path
-        if route not in ("/api/chat", "/api/approve", "/api/transcribe", "/api/knowledge/index", "/api/knowledge/delete", "/api/memory/add", "/api/memory/delete"):
+        if route not in ("/api/chat", "/api/stop", "/api/approve", "/api/transcribe", "/api/knowledge/index", "/api/knowledge/delete", "/api/memory/add", "/api/memory/delete", "/api/memory/clear"):
             return self.send_json(404, {"error": "Not found"})
         try:
             body = self.read_json()
-            if route == "/api/chat":
+            if route == "/api/stop":
+                request_id = str(body.get("request_id", ""))[:100]
+                stopped = stop_generation(request_id)
+                with METRICS_LOCK:
+                    if METRICS.get("request_id") == request_id:
+                        METRICS["stopped"] = stopped
+                result = {"stopped": stopped}
+            elif route == "/api/chat":
                 think = body.get("think", False)
                 if think not in (True, False, None):
                     raise ValueError("think must be true, false, or null")
@@ -1250,8 +1360,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Unsupported provider type.")
                 if provider.get("type") == "ollama" and "embedding" in model_capabilities(model):
                     raise ValueError(f"{model} is an embedding-only model. Choose a chat model in the Model menu.")
-                metrics_start(model, provider.get("type", "ollama"))
-                result = agent_turn(model, body.get("messages", []), body.get("attachments", []), think, body.get("embedding_model", ""), num_ctx, provider)
+                request_id = str(body.get("request_id") or uuid.uuid4().hex)[:100]
+                metrics_start(model, provider.get("type", "ollama"), request_id)
+                result = agent_turn(model, body.get("messages", []), body.get("attachments", []), think, body.get("embedding_model", ""), num_ctx, provider, request_id)
                 result["metrics"] = metrics_finish(result.get("usage"))
             elif route == "/api/transcribe":
                 provider = body.get("provider") or {}
@@ -1289,7 +1400,7 @@ class Handler(BaseHTTPRequestHandler):
                 with PENDING_LOCK:
                     pending = PENDING.get(approval_id)
                 if pending:
-                    metrics_start(pending["model"], (pending.get("provider") or {}).get("type", "ollama"))
+                    metrics_start(pending["model"], (pending.get("provider") or {}).get("type", "ollama"), pending.get("request_id", ""))
                 result = approve_command(approval_id, body.get("approve") is True)
                 result["metrics"] = metrics_finish(result.get("usage"))
             elif route == "/api/knowledge/index":
@@ -1315,12 +1426,20 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"deleted": removed, "documents": knowledge_listing()}
             elif route == "/api/memory/add":
                 result = {"saved": save_memory(body.get("content", "")), "memories": memory_list()}
+            elif route == "/api/memory/clear":
+                with sqlite3.connect(KNOWLEDGE_DB) as db:
+                    cursor = db.execute("DELETE FROM memories")
+                    db.commit()
+                result = {"deleted": cursor.rowcount, "memories": []}
             else:
                 with sqlite3.connect(KNOWLEDGE_DB) as db:
                     cursor = db.execute("DELETE FROM memories WHERE id=?", (int(body.get("id", 0)),))
                     db.commit()
                 result = {"deleted": cursor.rowcount > 0, "memories": memory_list()}
             return self.send_json(200, result)
+        except GenerationStopped:
+            finished = metrics_finish()
+            return self.send_json(409, {"stopped": True, "metrics": finished})
         except ValueError as exc:
             if route in ("/api/chat", "/api/approve"):
                 metrics_finish()

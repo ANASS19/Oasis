@@ -1,5 +1,5 @@
 const $ = (selector) => document.querySelector(selector);
-const state = { messages: [], busy: false, attachments: [], chats: [], activeId: null, pendingId: null };
+const state = { messages: [], busy: false, attachments: [], chats: [], activeId: null, pendingId: null, canStop: false, activeRequestId: null, chatAbort: null, stopRequested: false, stopNoticeAdded: false };
 const STORE = 'oasis-chat-v1';
 const CHAT_STORE = 'oasis-chats-v1';
 let metricsTimer = null;
@@ -243,10 +243,13 @@ function setBusy(value) {
   state.busy = value;
   $('#newChat').disabled = value || Boolean(state.pendingId);
   $('#clearChats').disabled = value || Boolean(state.pendingId);
+  $('#startFresh').disabled = value || Boolean(state.pendingId);
   $('#indexKnowledge').disabled = value || Boolean(state.pendingId);
   $('#sendButton').disabled = value;
   $('#messageInput').disabled = value || Boolean(state.pendingId);
   $('#working').classList.toggle('hidden', !value);
+  $('#stopButton').classList.toggle('hidden', !value || !state.canStop);
+  $('#stopButton').disabled = false;
   const activeModel = $('#providerSelect')?.value === 'openai-compatible' ? $('#apiModel')?.value : $('#modelSelect')?.value;
   $('#workingText').textContent = value ? `Generating with ${activeModel || 'model'}…` : '';
   renderChats();
@@ -291,24 +294,62 @@ function appendFinal(data) {
   persist();
 }
 
+function addStoppedNotice() {
+  if (state.stopNoticeAdded) return;
+  state.stopNoticeAdded = true;
+  state.messages.push({ role: 'assistant', content: 'Generation stopped.' });
+  showConversation();
+  persist();
+}
+
+async function stopGeneration() {
+  if (!state.busy || !state.canStop || !state.activeRequestId) return;
+  state.stopRequested = true;
+  $('#stopButton').disabled = true;
+  $('#stopButton').textContent = 'Stopping…';
+  try {
+    const response = await fetch('/api/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request_id: state.activeRequestId }) });
+    const data = await response.json();
+    if (!response.ok || !data.stopped) throw new Error(data.error || 'Could not stop the active request.');
+    state.chatAbort?.abort();
+    addStoppedNotice();
+  } catch (error) {
+    if (!state.chatAbort?.signal.aborted) {
+      state.stopRequested = false;
+      $('#workingText').textContent = error.message;
+    }
+  } finally {
+    $('#stopButton').textContent = 'Stop';
+    $('#stopButton').disabled = false;
+  }
+}
+
 async function resolveApproval(approve) {
   const id = state.pendingId;
   if (!id) return;
+  state.canStop = true;
+  state.stopRequested = false;
+  state.stopNoticeAdded = false;
+  state.chatAbort = new AbortController();
   setBusy(true);
   startMetricsMonitor();
   try {
-    const response = await fetch('/api/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, approve }) });
+    const response = await fetch('/api/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, approve }), signal: state.chatAbort.signal });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Command approval failed.');
     renderMetrics(data.metrics);
     if (data.requires_approval) showApproval(data.approval);
     else appendFinal(data);
   } catch (error) {
+    if (state.stopRequested) { state.pendingId = null; $('#approvalBox').classList.add('hidden'); addStoppedNotice(); return; }
     state.pendingId = null;
     $('#approvalBox').classList.add('hidden');
     state.messages.push({ role: 'assistant', content: `__ERROR__${error.message}` });
     showConversation();
   } finally {
+    state.canStop = false;
+    state.chatAbort = null;
+    if (!state.pendingId) state.activeRequestId = null;
     stopMetricsMonitor();
     setBusy(false);
     $('#messageInput').focus();
@@ -347,21 +388,33 @@ async function sendMessage(text, attachments = []) {
   showConversation();
   persist();
   setBusy(true);
+  state.activeRequestId = crypto.randomUUID();
+  state.chatAbort = new AbortController();
+  state.stopRequested = false;
+  state.stopNoticeAdded = false;
+  state.canStop = true;
+  setBusy(true);
   startMetricsMonitor();
   try {
     const response = await fetch('/api/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, provider, messages: state.messages.slice(-40), attachments: attachments.filter((item) => !item.mime?.startsWith('audio/')), think: JSON.parse($('#thinkSelect').value), num_ctx: Number($('#contextSelect').value), embedding_model: $('#embeddingSelect').value }),
+      body: JSON.stringify({ model, provider, request_id: state.activeRequestId, messages: state.messages.slice(-40), attachments: attachments.filter((item) => !item.mime?.startsWith('audio/')), think: JSON.parse($('#thinkSelect').value), num_ctx: Number($('#contextSelect').value), embedding_model: $('#embeddingSelect').value }),
+      signal: state.chatAbort.signal,
     });
     const data = await response.json();
+    if (response.status === 409 && data.stopped) { addStoppedNotice(); return; }
     if (!response.ok) throw new Error(data.error || 'The assistant request failed.');
     renderMetrics(data.metrics);
     if (data.requires_approval) showApproval(data.approval);
     else appendFinal(data);
   } catch (error) {
+    if (state.stopRequested) { addStoppedNotice(); return; }
     state.messages.push({ role: 'assistant', content: `__ERROR__${error.message}` });
     showConversation();
   } finally {
+    state.canStop = false;
+    state.chatAbort = null;
+    if (!state.pendingId) state.activeRequestId = null;
     stopMetricsMonitor();
     setBusy(false);
     $('#messageInput').focus();
@@ -532,12 +585,12 @@ $('#newChat').addEventListener('click', () => {
   $('#welcome').classList.remove('hidden');
   $('#messageInput').focus();
 });
+$('#stopButton').addEventListener('click', stopGeneration);
 $('#chatList').addEventListener('click', (event) => {
   const button = event.target.closest('[data-chat-id]');
   if (button) switchChat(button.dataset.chatId);
 });
-$('#clearChats').addEventListener('click', () => {
-  if (!confirm('Clear chat history saved in this browser?')) return;
+function clearChatHistory() {
   state.chats = [];
   state.activeId = null;
   state.messages = [];
@@ -547,6 +600,31 @@ $('#clearChats').addEventListener('click', () => {
   $('#conversation').classList.remove('active');
   $('#welcome').classList.remove('hidden');
   renderChats();
+}
+
+$('#clearChats').addEventListener('click', () => {
+  if (!confirm('Clear chat history saved in this browser?')) return;
+  clearChatHistory();
+});
+
+$('#startFresh').addEventListener('click', async () => {
+  if (!confirm('Clear chat history in this browser and delete all saved Oasis memories? This cannot be undone.')) return;
+  $('#startFresh').disabled = true;
+  try {
+    const response = await fetch('/api/memory/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not clear saved memories.');
+    clearChatHistory();
+    state.attachments = [];
+    renderAttachments();
+    await loadMemory();
+    $('#memoryStatus').textContent = 'Chat history and saved memories were cleared.';
+    $('#messageInput').value = '';
+  } catch (error) {
+    $('#memoryStatus').textContent = error.message;
+  } finally {
+    $('#startFresh').disabled = false;
+  }
 });
 document.querySelectorAll('.suggestion').forEach((button) => button.addEventListener('click', () => {
   $('#messageInput').value = button.dataset.prompt;

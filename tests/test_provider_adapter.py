@@ -1,6 +1,9 @@
 import json
+import time
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -62,7 +65,7 @@ class ProviderAdapterTests(unittest.TestCase):
     def test_agent_passes_image_attachment_to_selected_model(self):
         captured = {}
 
-        def fake_continue(model, history, think, embedding_model, created, tool_log, num_ctx, provider, images):
+        def fake_continue(model, history, think, embedding_model, created, tool_log, num_ctx, provider, images, request_id):
             captured["model"] = model
             captured["provider"] = provider
             captured["images"] = images
@@ -111,6 +114,75 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertGreater(metrics["prompt_tokens"], 0)
         self.assertGreater(metrics["tokens_per_second"], 0)
         self.assertIsNone(metrics["compute_tflops_estimate"])
+
+    def test_stop_closes_the_active_stream_and_marks_request_cancelled(self):
+        request_id = "stop-test-request"
+
+        class FakeResponse:
+            closed = False
+            def close(self): self.closed = True
+
+        response = FakeResponse()
+        server.metrics_start("api-model", "openai-compatible", request_id)
+        server.register_response(request_id, response)
+        self.assertTrue(server.stop_generation(request_id))
+        self.assertTrue(response.closed)
+        self.assertTrue(server.cancelled(request_id))
+        server.unregister_response(request_id)
+        self.assertTrue(server.metrics_finish()["stopped"])
+
+    def test_stop_endpoint_interrupts_an_active_compatible_stream(self):
+        class SlowProvider(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for _ in range(100):
+                        self.wfile.write(b'data: {"choices":[{"delta":{"content":" token"}}]}\n\n')
+                        self.wfile.flush()
+                        time.sleep(0.04)
+                except OSError:
+                    pass
+
+            def log_message(self, *_): pass
+
+        provider_http = ThreadingHTTPServer(("127.0.0.1", 0), SlowProvider)
+        oasis_http = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        for http in (provider_http, oasis_http):
+            threading.Thread(target=http.serve_forever, daemon=True).start()
+        request_id = "http-stop-integration"
+        chat_result = {}
+
+        def chat_request():
+            payload = {"model": "slow-test", "provider": {"type": "openai-compatible", "base_url": f"http://127.0.0.1:{provider_http.server_port}/v1"}, "request_id": request_id, "messages": [{"role": "user", "content": "write a long answer"}], "num_ctx": 4096}
+            req = urllib.request.Request(f"http://127.0.0.1:{oasis_http.server_port}/api/chat", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=8) as response:
+                    chat_result["status"] = response.status
+            except urllib.error.HTTPError as exc:
+                chat_result["status"] = exc.code
+                chat_result["body"] = json.loads(exc.read())
+
+        worker = threading.Thread(target=chat_request, daemon=True)
+        worker.start()
+        deadline = time.time() + 4
+        while time.time() < deadline:
+            progress = server.metrics_snapshot()
+            if progress.get("request_id") == request_id and progress.get("generated_tokens", 0) > 0:
+                break
+            time.sleep(0.04)
+        stop_req = urllib.request.Request(f"http://127.0.0.1:{oasis_http.server_port}/api/stop", data=json.dumps({"request_id": request_id}).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(stop_req, timeout=3) as response:
+            self.assertTrue(json.loads(response.read())["stopped"])
+        worker.join(timeout=4)
+        for http in (provider_http, oasis_http):
+            http.shutdown()
+            http.server_close()
+        self.assertFalse(worker.is_alive(), "Stopped chat request did not return promptly.")
+        self.assertEqual(chat_result["status"], 409)
+        self.assertTrue(chat_result["body"]["stopped"])
 
 
 if __name__ == "__main__":
