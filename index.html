@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101114">
-  <title>Oasis — Local AI workspace</title>
+  <title>Oasis — Open-model agent workspace</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -13,10 +13,10 @@
       <a class="brand" href="/" aria-label="Oasis home"><span class="brand-mark">o</span><span>oasis</span></a>
       <button id="newChat" class="new-chat"><span>＋</span> New chat</button>
       <div class="side-label">MODEL</div>
-      <select id="providerSelect" class="thinking-select" aria-label="Model provider"><option value="ollama">Ollama · local models</option><option value="openai-compatible">OpenAI-compatible API</option></select>
+      <select id="providerSelect" class="thinking-select" aria-label="Model runtime or provider"><option value="ollama">Ollama runtime · local</option><option value="openai-compatible">OpenAI-compatible endpoint</option></select>
       <div id="apiSettings" class="hidden"><input id="apiBaseUrl" class="thinking-select" type="url" placeholder="https://api.openai.com/v1" aria-label="API base URL"><input id="apiKey" class="thinking-select" type="password" placeholder="API key (held in memory only)" aria-label="API key"><input id="apiModel" class="thinking-select" type="text" placeholder="Model ID, e.g. model-name" aria-label="API model ID"><input id="transcriptionModel" class="thinking-select" type="text" placeholder="Transcription model ID (optional)" aria-label="Transcription model ID"></div>
-      <div class="model-row"><select id="modelSelect" aria-label="Choose an Ollama model"></select><button id="refreshModels" class="icon-button" title="Refresh Ollama models">↻</button></div>
-      <div id="modelNote" class="model-note">Using models installed in your Ollama library.</div>
+      <div class="model-row"><select id="modelSelect" aria-label="Choose a model from the Ollama runtime"></select><button id="refreshModels" class="icon-button" title="Refresh models from the Ollama runtime">↻</button></div>
+      <div id="modelNote" class="model-note">Connect your local open model through Ollama or an OpenAI-compatible runtime endpoint.</div>
       <div class="side-label">THINKING</div>
       <select id="thinkSelect" class="thinking-select" aria-label="Thinking output"><option value="false">Off · faster replies</option><option value="null">Model default</option><option value="true">On</option></select>
       <div class="side-label">CONTEXT WINDOW</div>
@@ -38,16 +38,16 @@
       <button id="saveMemory" class="index-button">＋ Save memory</button>
       <div id="memoryStatus" class="file-note" aria-live="polite"></div>
       <div id="memoryList" class="file-list"><div class="empty-files">No saved memories.</div></div>
-      <div class="sidebar-bottom"><span class="status-dot"></span><span id="connectionStatus">Connecting to Ollama…</span></div>
+      <div class="sidebar-bottom"><span class="status-dot"></span><span id="connectionStatus">Checking model runtimes…</span></div>
     </aside>
 
     <main class="main-panel">
-      <header class="topbar"><div class="mobile-brand"><span class="brand-mark">o</span> oasis</div><div class="topbar-caption">Private, local-first assistant</div><a class="workspace-link" href="/api/files" target="_blank">Workspace</a></header>
+      <header class="topbar"><div class="mobile-brand"><span class="brand-mark">o</span> oasis</div><div class="topbar-caption">Open-model agent workspace · local-first</div><a class="workspace-link" href="/api/files" target="_blank">Workspace</a></header>
       <section id="welcome" class="welcome">
         <div class="welcome-orb">✳</div>
-        <p class="eyebrow">YOUR LOCAL AI WORKSPACE</p>
+        <p class="eyebrow">YOUR OPEN-MODEL AGENT WORKSPACE</p>
         <h1>What would you like<br>to make today?</h1>
-        <p class="welcome-copy">Chat with Ollama or compatible API models. Share documents, images, screenshots, and audio, then create files you can download.</p>
+        <p class="welcome-copy">Bring an open model and the runtime you prefer. Oasis adds agent tools, memory, RAG, web research, multimodal chat, and downloadable files in one local-first workspace.</p>
         <div class="suggestions">
           <button class="suggestion" data-prompt="Help me plan my week. Ask me what commitments I have, then make a practical schedule."><span>◷</span><b>Plan my week</b><small>Work out a schedule together</small></button>
           <button class="suggestion" data-prompt="Help me create a professional motivation letter. Ask me for the job description and the experience or details you need before writing it. Save the finished letter as a Word document."><span>✉</span><b>Write a motivation letter</b><small>Draft it and save a .docx file</small></button>
@@ -61,12 +61,13 @@
       <div class="composer-area">
         <div id="approvalBox" class="approval-box hidden"></div>
         <div id="working" class="working hidden"><span class="spinner"></span><span id="workingText">Thinking…</span></div>
+        <section id="metricsPanel" class="metrics-panel hidden" aria-label="Model performance"><div class="metric-cell"><span>Elapsed</span><strong id="metricElapsed">—</strong></div><div class="metric-cell"><span>Time to first token</span><strong id="metricFirstToken">—</strong></div><div class="metric-cell"><span>Input tokens</span><strong id="metricInput">—</strong></div><div class="metric-cell"><span>Output tokens</span><strong id="metricOutput">—</strong></div><div class="metric-cell"><span>Tokens / sec</span><strong id="metricRate">—</strong></div><div class="metric-cell"><span>Model load</span><strong id="metricLoad">—</strong></div><div class="metric-cell"><span>Est. model TFLOP/s</span><strong id="metricCompute">—</strong></div><small id="metricNote" class="metric-note">Live token count is approximate; provider-reported usage replaces it when available. TFLOP/s is a model-compute estimate, not GPU capacity.</small></section>
         <form id="chatForm" class="composer">
           <div id="attachmentBar" class="attachment-bar hidden"></div>
           <textarea id="messageInput" rows="1" placeholder="Message Oasis…" aria-label="Message Oasis"></textarea>
           <div class="composer-footer"><div class="composer-left"><label class="attach-button" title="Attach documents, images, or audio">＋<input id="fileInput" type="file" multiple accept=".txt,.md,.csv,.json,.py,.js,.ts,.html,.css,.xml,.docx,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.wav,.mp3,.m4a,.mpeg,.mpga,.ogg,.webm,.flac"></label><button id="captureScreen" class="attach-button" type="button" title="Capture a screenshot">▣</button><span class="composer-hint">Paste images · attach audio · Enter to send</span></div><button id="sendButton" class="send-button" type="submit" aria-label="Send message">↑</button></div>
         </form>
-        <div class="privacy-note">Ollama chats stay on your configured endpoint. API chats and media go to the provider you select. Web searches send your query to Bing.</div>
+        <div class="privacy-note">Requests go to your selected model endpoint. Web searches send queries to Bing; inspect provider settings before sending private data.</div>
       </div>
     </main>
   </div>

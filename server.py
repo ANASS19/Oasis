@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A small, local-first agent UI for any Ollama chat model."""
+"""A local-first agent harness for open models and compatible runtimes."""
 from __future__ import annotations
 
 import json
@@ -44,6 +44,114 @@ MAX_TOOL_TURNS = 8
 PENDING: dict[str, dict] = {}
 PENDING_LOCK = threading.Lock()
 KNOWLEDGE_DB = ROOT / "knowledge.sqlite3"
+METRICS_LOCK = threading.Lock()
+METRICS: dict = {"active": False, "model": "", "started": 0.0, "first_token": None, "generated_tokens": 0, "prompt_tokens": None, "elapsed_seconds": 0.0, "tokens_per_second": 0.0, "load_seconds": None, "compute_tflops_estimate": None, "token_count_source": "estimate"}
+
+
+def estimate_tokens(text: str) -> int:
+    return max(0, math.ceil(len(text) / 4))
+
+
+@functools.lru_cache(maxsize=256)
+def model_parameter_billions(model_name: str, provider_type: str) -> float | None:
+    if provider_type != "ollama":
+        return None
+    try:
+        details = ollama("/api/show", {"model": model_name}, timeout=15).get("details", {})
+        match = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*([BM])", str(details.get("parameter_size", "")), re.I)
+        if not match:
+            return None
+        return float(match.group(1)) * (1 if match.group(2).upper() == "B" else 0.001)
+    except Exception:
+        return None
+
+
+def metrics_start(model: str, provider_type: str) -> None:
+    global METRICS
+    params = model_parameter_billions(model, provider_type)
+    with METRICS_LOCK:
+        METRICS = {"active": True, "model": model, "started": time.monotonic(), "first_token": None, "text": "", "generated_tokens": 0, "prompt_tokens": None, "reported_output_tokens": 0, "reported_prompt_tokens": 0, "reported_generation_seconds": 0.0, "elapsed_seconds": 0.0, "tokens_per_second": 0.0, "time_to_first_token_seconds": None, "load_seconds": None, "compute_tflops_estimate": None, "parameter_billions": params, "token_count_source": "live estimate"}
+
+
+def metrics_chunk(text: str) -> None:
+    if not text:
+        return
+    now = time.monotonic()
+    with METRICS_LOCK:
+        if not METRICS.get("active"):
+            return
+        if METRICS.get("first_token") is None:
+            METRICS["first_token"] = now
+            METRICS["time_to_first_token_seconds"] = round(now - METRICS["started"], 2)
+        METRICS["text"] += text
+        METRICS["generated_tokens"] = estimate_tokens(METRICS["text"])
+        duration = max(now - METRICS["first_token"], 0.01)
+        METRICS["tokens_per_second"] = METRICS["generated_tokens"] / duration
+        params = METRICS.get("parameter_billions")
+        METRICS["compute_tflops_estimate"] = (2 * params * METRICS["tokens_per_second"] / 1000) if params else None
+        METRICS["elapsed_seconds"] = now - METRICS["started"]
+
+
+def metrics_prompt(history: list[dict]) -> None:
+    prompt = "\n".join(str(item.get("content", "")) for item in history)
+    with METRICS_LOCK:
+        if METRICS.get("active"):
+            METRICS["prompt_tokens"] = estimate_tokens(prompt)
+            METRICS["prompt_count_source"] = "live estimate"
+
+
+def metrics_call_finish(usage: dict) -> None:
+    with METRICS_LOCK:
+        if not METRICS.get("active"):
+            return
+        if usage.get("output_tokens") is not None:
+            METRICS["reported_output_tokens"] += int(usage["output_tokens"])
+        if usage.get("prompt_tokens") is not None:
+            METRICS["reported_prompt_tokens"] += int(usage["prompt_tokens"])
+            METRICS["prompt_count_source"] = "provider reported"
+        METRICS["reported_generation_seconds"] += float(usage.get("generation_seconds") or 0)
+        if usage.get("load_seconds") is not None:
+            METRICS["load_seconds"] = usage["load_seconds"]
+
+
+def metrics_finish(usage: dict | None = None) -> dict:
+    usage = usage or {}
+    now = time.monotonic()
+    with METRICS_LOCK:
+        if not METRICS.get("started"):
+            return {key: value for key, value in METRICS.items() if key not in ("started", "first_token", "text", "parameter_billions")}
+        elapsed = max(now - METRICS["started"], 0)
+        first = METRICS.get("first_token") or METRICS["started"]
+        generation_seconds = max(now - first, 0.01)
+        output_count = METRICS.get("reported_output_tokens") or usage.get("output_tokens")
+        input_count = METRICS.get("reported_prompt_tokens") or usage.get("prompt_tokens") or METRICS.get("prompt_tokens")
+        if output_count is None:
+            output_count = estimate_tokens(METRICS.get("text", ""))
+            METRICS["token_count_source"] = "estimated (provider supplied no token usage)"
+        else:
+            METRICS["token_count_source"] = "provider reported"
+        METRICS["generated_tokens"] = int(output_count or 0)
+        METRICS["prompt_tokens"] = input_count
+        if METRICS.get("reported_prompt_tokens"):
+            METRICS["prompt_count_source"] = "provider reported"
+        elif input_count is not None:
+            METRICS["prompt_count_source"] = "estimated (provider supplied no token usage)"
+        METRICS["elapsed_seconds"] = round(elapsed, 2)
+        reported_generation_seconds = METRICS.get("reported_generation_seconds") or usage.get("generation_seconds") or generation_seconds
+        METRICS["tokens_per_second"] = round(float(output_count or 0) / reported_generation_seconds, 2)
+        if usage.get("load_seconds") is not None:
+            METRICS["load_seconds"] = usage["load_seconds"]
+        params = METRICS.get("parameter_billions")
+        METRICS["compute_tflops_estimate"] = round(2 * params * METRICS["tokens_per_second"] / 1000, 2) if params else None
+        METRICS["active"] = False
+        return {key: value for key, value in METRICS.items() if key not in ("started", "first_token", "text", "parameter_billions")}
+
+
+def metrics_snapshot() -> dict:
+    with METRICS_LOCK:
+        if METRICS.get("active") and METRICS.get("started"):
+            METRICS["elapsed_seconds"] = round(time.monotonic() - METRICS["started"], 2)
+        return {key: value for key, value in METRICS.items() if key not in ("started", "first_token", "text", "parameter_billions")}
 
 
 def init_knowledge_db() -> None:
@@ -224,7 +332,43 @@ def ollama(path: str, payload: dict | None = None, timeout: int = 600) -> dict:
         raise RuntimeError(f"Could not reach Ollama at {OLLAMA_URL}. Start Ollama and try again. Details: {exc.reason}") from exc
 
 
-def openai_compatible(config: dict, model: str, history: list[dict], images: list[dict], num_ctx: int) -> dict:
+def ollama_chat_stream(payload: dict) -> tuple[dict, dict]:
+    payload = {**payload, "stream": True}
+    request = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
+    text = ""
+    message = {"role": "assistant", "content": ""}
+    usage: dict = {}
+    try:
+        with urllib.request.urlopen(request, timeout=900) as response:
+            for raw_line in response:
+                if not raw_line.strip():
+                    continue
+                chunk = json.loads(raw_line.decode("utf-8"))
+                piece = chunk.get("message") or {}
+                content = piece.get("content") or ""
+                if content:
+                    text += content
+                    metrics_chunk(content)
+                if piece.get("tool_calls"):
+                    message["tool_calls"] = piece["tool_calls"]
+                if chunk.get("done"):
+                    usage = {
+                        "prompt_tokens": chunk.get("prompt_eval_count"),
+                        "output_tokens": chunk.get("eval_count"),
+                        "generation_seconds": (chunk.get("eval_duration") or 0) / 1_000_000_000,
+                        "load_seconds": (chunk.get("load_duration") or 0) / 1_000_000_000,
+                    }
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:1200]
+        raise RuntimeError(f"Ollama returned HTTP {exc.code}: {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Could not reach Ollama at {OLLAMA_URL}. Start Ollama and try again. Details: {exc.reason}") from exc
+    message["content"] = text
+    metrics_call_finish(usage)
+    return {"message": message}, usage
+
+
+def openai_compatible(config: dict, model: str, history: list[dict], images: list[dict], num_ctx: int) -> tuple[dict, dict]:
     base = str(config.get("base_url", "")).strip().rstrip("/")
     parsed = urllib.parse.urlparse(base)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -245,30 +389,58 @@ def openai_compatible(config: dict, model: str, history: list[dict], images: lis
                 content = [{"type": "text", "text": content}]
                 content.extend({"type": "image_url", "image_url": {"url": f"data:{image['mime']};base64,{image['base64']}"}} for image in images)
             messages.append({"role": role, "content": content})
-    payload = {"model": model, "messages": messages, "stream": False, "max_tokens": min(max(num_ctx, 4096), 16384), "tools": TOOLS}
+    payload = {"model": model, "messages": messages, "stream": True, "max_tokens": min(max(num_ctx, 4096), 16384), "tools": TOOLS}
     headers = {"Content-Type": "application/json"}
     if config.get("api_key"):
         headers["Authorization"] = f"Bearer {config['api_key']}"
     req = urllib.request.Request(base + "/chat/completions", data=json.dumps(payload).encode(), headers=headers)
+    content = ""
+    tool_calls: dict[int, dict] = {}
+    usage: dict = {}
     try:
         with urllib.request.urlopen(req, timeout=900) as response:
-            data = json.loads(response.read().decode("utf-8"))
+            for raw_line in response:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                event = line[5:].strip()
+                if not event or event == "[DONE]":
+                    continue
+                data = json.loads(event)
+                if data.get("usage"):
+                    usage = {"prompt_tokens": data["usage"].get("prompt_tokens"), "output_tokens": data["usage"].get("completion_tokens")}
+                for choice in data.get("choices", []):
+                    delta = choice.get("delta") or {}
+                    piece = delta.get("content") or ""
+                    if piece:
+                        content += piece
+                        metrics_chunk(piece)
+                    for call in delta.get("tool_calls") or []:
+                        index = int(call.get("index", 0))
+                        target = tool_calls.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                        if call.get("id"):
+                            target["id"] = call["id"]
+                        fn = call.get("function") or {}
+                        target["function"]["name"] += fn.get("name") or ""
+                        target["function"]["arguments"] += fn.get("arguments") or ""
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:2000]
         if config.get("api_key"):
             detail = detail.replace(str(config["api_key"]), "[redacted]")
         raise RuntimeError(f"Compatible API returned HTTP {exc.code}: {detail}") from exc
-    message = ((data.get("choices") or [{}])[0].get("message") or {})
-    return {"message": {"role": "assistant", "content": message.get("content") or "", "tool_calls": message.get("tool_calls") or []}}
+    message = {"role": "assistant", "content": content, "tool_calls": [tool_calls[index] for index in sorted(tool_calls)]}
+    metrics_call_finish(usage)
+    return {"message": message}, usage
 
 
-def model_chat(provider: dict, model: str, history: list[dict], images: list[dict], think: bool | None, num_ctx: int) -> dict:
+def model_chat(provider: dict, model: str, history: list[dict], images: list[dict], think: bool | None, num_ctx: int) -> tuple[dict, dict]:
+    metrics_prompt(history)
     if provider.get("type") == "openai-compatible":
         return openai_compatible(provider, model, history, images, num_ctx)
     last_user = next((item for item in reversed(history) if item.get("role") == "user"), None)
     if last_user and images:
         last_user["images"] = [item["base64"] for item in images]
-    return ollama("/api/chat", {"model": model, "messages": history, "tools": TOOLS, "think": think, "options": {"num_ctx": num_ctx}, "stream": False}, timeout=900)
+    return ollama_chat_stream({"model": model, "messages": history, "tools": TOOLS, "think": think, "options": {"num_ctx": num_ctx}})
 
 
 def workspace_path(relative: str) -> Path:
@@ -808,11 +980,11 @@ def tool_args(call: dict) -> tuple[str, dict]:
 
 def continue_agent(model: str, history: list[dict], think: bool | None, embedding_model: str, created: list[dict], tool_log: list[dict], num_ctx: int, provider: dict | None = None, images: list[dict] | None = None) -> dict:
     for _ in range(MAX_TOOL_TURNS + 1):
-        result = model_chat(provider or {}, model, history, images or [], think, num_ctx)
+        result, usage = model_chat(provider or {}, model, history, images or [], think, num_ctx)
         message = result.get("message") or {}
         calls = message.get("tool_calls") or []
         if not calls:
-            return {"reply": message.get("content", ""), "files": created, "tool_log": tool_log, "done": True}
+            return {"reply": message.get("content", ""), "files": created, "tool_log": tool_log, "done": True, "usage": usage}
         history.append(message)
         message["tool_calls"] = calls
         response = handle_tool_calls(model, history, think, embedding_model, calls, created, tool_log, num_ctx, provider or {}, images or [])
@@ -983,7 +1155,7 @@ def agent_turn(model: str, messages: list[dict], attachments: list[dict] | None 
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "OasisOllama/0.1"
+    server_version = "OasisAgent/0.1"
 
     def log_message(self, fmt: str, *args: object) -> None:
         print(f"[{datetime.now().astimezone().strftime('%H:%M:%S')}] {fmt % args}")
@@ -1000,7 +1172,7 @@ class Handler(BaseHTTPRequestHandler):
     def read_json(self) -> dict:
         length = int(self.headers.get("Content-Length", "0"))
         if length < 1 or length > MAX_BODY:
-            raise ValueError("Request must be between 1 byte and 32 MB.")
+            raise ValueError("Request must be between 1 byte and 48 MB.")
         return json.loads(self.rfile.read(length).decode("utf-8"))
 
     def do_GET(self) -> None:
@@ -1018,6 +1190,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"models": models, "embedding_models": embedding_models, "ollama": OLLAMA_URL})
             except Exception as exc:
                 return self.send_json(502, {"error": str(exc)})
+        if parsed.path == "/api/progress":
+            return self.send_json(200, metrics_snapshot())
         if parsed.path == "/api/files":
             files = [
                 {"path": p.relative_to(WORKSPACE).as_posix(), "bytes": p.stat().st_size, "modified": p.stat().st_mtime}
@@ -1076,7 +1250,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Unsupported provider type.")
                 if provider.get("type") == "ollama" and "embedding" in model_capabilities(model):
                     raise ValueError(f"{model} is an embedding-only model. Choose a chat model in the Model menu.")
+                metrics_start(model, provider.get("type", "ollama"))
                 result = agent_turn(model, body.get("messages", []), body.get("attachments", []), think, body.get("embedding_model", ""), num_ctx, provider)
+                result["metrics"] = metrics_finish(result.get("usage"))
             elif route == "/api/transcribe":
                 provider = body.get("provider") or {}
                 if provider.get("type") != "openai-compatible":
@@ -1109,7 +1285,13 @@ class Handler(BaseHTTPRequestHandler):
                 with urllib.request.urlopen(request, timeout=300) as response:
                     result = {"text": json.loads(response.read().decode()).get("text", "")}
             elif route == "/api/approve":
-                result = approve_command(body.get("id", ""), body.get("approve") is True)
+                approval_id = body.get("id", "")
+                with PENDING_LOCK:
+                    pending = PENDING.get(approval_id)
+                if pending:
+                    metrics_start(pending["model"], (pending.get("provider") or {}).get("type", "ollama"))
+                result = approve_command(approval_id, body.get("approve") is True)
+                result["metrics"] = metrics_finish(result.get("usage"))
             elif route == "/api/knowledge/index":
                 model = body.get("embedding_model", "")
                 if not model:
@@ -1140,8 +1322,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"deleted": cursor.rowcount > 0, "memories": memory_list()}
             return self.send_json(200, result)
         except ValueError as exc:
+            if route in ("/api/chat", "/api/approve"):
+                metrics_finish()
             return self.send_json(400, {"error": str(exc)})
         except Exception as exc:
+            if route in ("/api/chat", "/api/approve"):
+                metrics_finish()
             return self.send_json(502, {"error": str(exc)})
 
 
@@ -1151,7 +1337,7 @@ def main() -> None:
     else:
         raise RuntimeError("Run this server as the main process.")
     print(f"Oasis is ready: http://{HOST}:{PORT}")
-    print(f"Ollama endpoint: {OLLAMA_URL}")
+    print(f"Native Ollama endpoint: {OLLAMA_URL}")
     print(f"Workspace: {WORKSPACE}")
     try:
         httpd.serve_forever()

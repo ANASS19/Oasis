@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="title description">
   <!-- SPDX-FileCopyrightText: 2026 Anass Nassiri; SPDX-License-Identifier: MIT -->
-  <title id="title">Oasis - local-first AI workspace</title>
-  <desc id="description">A local AI workspace for chat, personal memory, document retrieval, research, and files. A navy and cyan workflow graphic emphasizes local control.</desc>
+  <title id="title">Oasis - open-model agent workspace</title>
+  <desc id="description">A local-first agent harness that connects open models to chat, personal memory, document retrieval, web research, coding tools, and downloadable files.</desc>
   <defs>
     <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#07101e"/><stop offset="1" stop-color="#112840"/></linearGradient>
     <linearGradient id="cyan"><stop stop-color="#2f7fee"/><stop offset="1" stop-color="#69d6f5"/></linearGradient>
@@ -11,22 +11,22 @@
   <rect x="1" y="1" width="1198" height="338" rx="20" fill="url(#grid)"/>
   <path d="M56 1H1144" stroke="#5ac8f0" stroke-opacity=".6"/>
   <g font-family="Segoe UI,Arial,sans-serif">
-    <text x="56" y="53" font-size="12" font-weight="600" letter-spacing="3" fill="#72dafa">LOCAL-FIRST AI WORKSPACE</text>
+    <text x="56" y="53" font-size="12" font-weight="600" letter-spacing="3" fill="#72dafa">OPEN-MODEL AGENT WORKSPACE</text>
     <rect x="56" y="88" width="58" height="58" rx="15" fill="url(#cyan)"/>
     <text x="72" y="130" font-size="39" font-weight="750" fill="#fff">O</text>
     <text x="132" y="138" font-size="58" font-weight="700" letter-spacing="-1.5" fill="#f0f7ff">Oasis</text>
-    <text x="56" y="191" font-size="24" font-weight="600" fill="#e0edff">Your models. Your files. Your local workspace.</text>
+    <text x="56" y="191" font-size="24" font-weight="600" fill="#e0edff">Bring your models. Give them an agent workspace.</text>
     <text x="56" y="225" font-size="16" fill="#a4bbd5">Chat · memory · RAG · research · file creation · coding tools</text>
     <g fill="#132b45" stroke="#2d5276"><rect x="56" y="265" width="102" height="32" rx="8"/><rect x="171" y="265" width="95" height="32" rx="8"/><rect x="279" y="265" width="107" height="32" rx="8"/><rect x="399" y="265" width="103" height="32" rx="8"/></g>
     <g fill="#acd4ff" font-size="11" font-weight="600" letter-spacing="1.5"><text x="73" y="286">CHAT</text><text x="191" y="286">RETRIEVE</text><text x="302" y="286">RESEARCH</text><text x="423" y="286">CREATE</text></g>
     <g transform="translate(636 42)">
       <rect width="508" height="258" rx="16" fill="#0b192b" stroke="#305577"/>
       <circle cx="23" cy="22" r="3" fill="#63d8f2"/><circle cx="36" cy="22" r="3" fill="#477ead"/><circle cx="49" cy="22" r="3" fill="#335573"/>
-      <text x="300" y="26" font-size="10" letter-spacing="1.6" fill="#81a6ce">WORKSPACE / LOCAL CONTROL</text>
+      <text x="300" y="26" font-size="10" letter-spacing="1.6" fill="#81a6ce">YOUR RUNTIME / YOUR MODEL</text>
       <path d="M1 42H507" stroke="#233d58"/>
       <rect x="22" y="60" width="464" height="54" rx="9" fill="#11253d"/>
-      <text x="38" y="80" font-size="9" letter-spacing="1.5" fill="#7099c5">YOUR MODEL</text>
-      <text x="38" y="101" font-size="14" fill="#d9e9fc">Local chat + tools</text>
+      <text x="38" y="80" font-size="9" letter-spacing="1.5" fill="#7099c5">MODEL ADAPTER</text>
+      <text x="38" y="101" font-size="14" fill="#d9e9fc">Connect the runtime you choose</text>
       <g fill="#10243b" stroke="#2e5276"><rect x="22" y="135" width="136" height="88" rx="11"/><rect x="186" y="135" width="136" height="88" rx="11"/><rect x="350" y="135" width="136" height="88" rx="11"/></g>
       <g fill="none" stroke="#68cbee" stroke-width="1.7"><ellipse cx="90" cy="157" rx="18" ry="6"/><path d="M72 157V177C72 185 108 185 108 177V157 M72 167C72 175 108 175 108 167"/><path d="M160 178H183 M324 178H347"/></g>
       <path d="M249 150V181L257 173L264 185L271 181L264 169H276Z" fill="#9bc8ff"/>

@@ -15,9 +15,13 @@ class Recorder(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0))
         type(self).payload = json.loads(self.rfile.read(length))
         type(self).auth = self.headers.get("Authorization")
-        body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "ok"}}]}).encode()
+        events = [
+            {"choices": [{"delta": {"content": "ok"}}]},
+            {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 2}},
+        ]
+        body = ("".join("data: " + json.dumps(event) + "\n\n" for event in events) + "data: [DONE]\n\n").encode()
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -40,12 +44,13 @@ class ProviderAdapterTests(unittest.TestCase):
         cls.http.server_close()
 
     def test_chat_auth_tools_and_image_payload(self):
-        result = server.openai_compatible(
+        result, usage = server.openai_compatible(
             {"base_url": self.base, "api_key": "test-secret"}, "vision-model",
             [{"role": "system", "content": "system"}, {"role": "user", "content": "describe"}],
             [{"mime": "image/png", "base64": "aW1hZ2U="}], 8192,
         )
         self.assertEqual(result["message"]["content"], "ok")
+        self.assertEqual(usage["output_tokens"], 2)
         self.assertEqual(Recorder.auth, "Bearer test-secret")
         self.assertEqual(Recorder.payload["messages"][-1]["content"][1]["type"], "image_url")
         self.assertTrue(Recorder.payload["tools"])
@@ -76,6 +81,36 @@ class ProviderAdapterTests(unittest.TestCase):
             {"role": "tool", "tool_call_id": "call-1", "content": "[]"},
         ], [], 8192)
         self.assertEqual(Recorder.payload["messages"][-1]["tool_call_id"], "call-1")
+
+    def test_ollama_stream_reports_live_text_and_final_usage(self):
+        class FakeResponse:
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def __iter__(self):
+                return iter([
+                    json.dumps({"message": {"role": "assistant", "content": "hello "}, "done": False}).encode() + b"\n",
+                    json.dumps({"message": {"role": "assistant", "content": "there"}, "done": True, "prompt_eval_count": 9, "eval_count": 3, "eval_duration": 1_000_000_000, "load_duration": 250_000_000}).encode() + b"\n",
+                ])
+
+        server.metrics_start("api-model", "openai-compatible")
+        with patch.object(server.urllib.request, "urlopen", return_value=FakeResponse()):
+            reply, usage = server.ollama_chat_stream({"model": "qwen", "messages": []})
+        metrics = server.metrics_finish()
+        self.assertEqual(reply["message"]["content"], "hello there")
+        self.assertEqual(usage["output_tokens"], 3)
+        self.assertEqual(metrics["generated_tokens"], 3)
+        self.assertEqual(metrics["prompt_tokens"], 9)
+        self.assertEqual(metrics["load_seconds"], 0.25)
+
+    def test_live_metrics_estimate_token_rate_without_provider_usage(self):
+        server.metrics_start("api-model", "openai-compatible")
+        server.metrics_prompt([{"role": "user", "content": "Count this prompt."}])
+        server.metrics_chunk("A short streaming response.")
+        metrics = server.metrics_finish()
+        self.assertGreater(metrics["generated_tokens"], 0)
+        self.assertGreater(metrics["prompt_tokens"], 0)
+        self.assertGreater(metrics["tokens_per_second"], 0)
+        self.assertIsNone(metrics["compute_tflops_estimate"])
 
 
 if __name__ == "__main__":

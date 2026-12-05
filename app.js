@@ -2,6 +2,34 @@ const $ = (selector) => document.querySelector(selector);
 const state = { messages: [], busy: false, attachments: [], chats: [], activeId: null, pendingId: null };
 const STORE = 'oasis-chat-v1';
 const CHAT_STORE = 'oasis-chats-v1';
+let metricsTimer = null;
+
+function renderMetrics(metrics) {
+  if (!metrics) return;
+  $('#metricsPanel').classList.remove('hidden');
+  const number = (value) => Number.isFinite(Number(value)) ? Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—';
+  $('#metricElapsed').textContent = `${number(metrics.elapsed_seconds)} s`;
+  $('#metricFirstToken').textContent = metrics.time_to_first_token_seconds == null ? '—' : `${number(metrics.time_to_first_token_seconds)} s`;
+  $('#metricInput').textContent = metrics.prompt_tokens == null ? '—' : `${metrics.prompt_count_source?.startsWith('estimated') || metrics.prompt_count_source === 'live estimate' ? '≈ ' : ''}${number(metrics.prompt_tokens)}`;
+  $('#metricOutput').textContent = `${metrics.token_count_source?.startsWith('live') ? '≈ ' : ''}${number(metrics.generated_tokens)}`;
+  $('#metricRate').textContent = `${number(metrics.tokens_per_second)} tok/s`;
+  $('#metricLoad').textContent = metrics.load_seconds == null ? '—' : `${number(metrics.load_seconds)} s`;
+  $('#metricCompute').textContent = metrics.compute_tflops_estimate == null ? 'Unavailable' : `≈ ${number(metrics.compute_tflops_estimate)}`;
+  $('#metricNote').textContent = `Token counts: ${metrics.prompt_count_source || 'input pending'} / ${metrics.token_count_source || 'output live estimate'} · model FLOP/s is a dense-equivalent estimate, not GPU capacity; MoE and hosted models may differ.`;
+}
+
+function startMetricsMonitor() {
+  stopMetricsMonitor();
+  $('#metricsPanel').classList.remove('hidden');
+  metricsTimer = setInterval(async () => {
+    try { const response = await fetch('/api/progress', { cache: 'no-store' }); if (response.ok) renderMetrics(await response.json()); } catch { /* A missing telemetry update does not interrupt the chat. */ }
+  }, 350);
+}
+
+function stopMetricsMonitor() {
+  if (metricsTimer) clearInterval(metricsTimer);
+  metricsTimer = null;
+}
 
 function safeText(value) {
   return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
@@ -108,14 +136,14 @@ async function loadModels() {
     select.innerHTML = models.length ? models.map((m) => `<option value="${safeText(m.name)}">${safeText(m.name)}</option>`).join('') : '<option value="">No models found</option>';
     if (selected && models.some((m) => m.name === selected)) select.value = selected;
     if (models.length) {
-      status.textContent = `Ollama connected · ${models.length} model${models.length === 1 ? '' : 's'}`;
+      status.textContent = `Ollama runtime · ${models.length} model${models.length === 1 ? '' : 's'}`;
       dot.className = 'status-dot online';
       localStorage.setItem('oasis-model', select.value);
     } else {
-      status.textContent = 'Connected · pull a model in Ollama';
+      status.textContent = 'Ollama runtime connected · add a model';
       dot.className = 'status-dot online';
     }
-    $('#modelNote').textContent = models.length ? 'Switch models any time. Models come from your Ollama library.' : 'Run ollama pull <model> to install a model.';
+    $('#modelNote').textContent = models.length ? 'Using Ollama’s native runtime adapter. Other local runtimes can connect through the compatible endpoint option.' : 'Run ollama pull <model> to install a model, or select a compatible endpoint.';
     const embeddingModels = data.embedding_models || [];
     const embeddingSelect = $('#embeddingSelect');
     const previousEmbedding = localStorage.getItem('oasis-embedding');
@@ -126,7 +154,7 @@ async function loadModels() {
     $('#knowledgeStatus').textContent = embeddingSelect.value ? `RAG uses ${embeddingSelect.value}. Keep the same model for indexing and search.` : 'Install an embedding model in Ollama, then refresh models.';
   } catch (error) {
     select.innerHTML = '<option value="">Ollama unavailable</option>';
-    status.textContent = 'Ollama is not connected';
+    status.textContent = 'Native Ollama runtime is not connected';
     dot.className = 'status-dot offline';
     $('#modelNote').textContent = error.message;
     $('#embeddingSelect').innerHTML = '<option value="">Ollama unavailable</option>';
@@ -219,7 +247,8 @@ function setBusy(value) {
   $('#sendButton').disabled = value;
   $('#messageInput').disabled = value || Boolean(state.pendingId);
   $('#working').classList.toggle('hidden', !value);
-  $('#workingText').textContent = value ? `Waiting for ${$('#modelSelect').value || 'model'}…` : '';
+  const activeModel = $('#providerSelect')?.value === 'openai-compatible' ? $('#apiModel')?.value : $('#modelSelect')?.value;
+  $('#workingText').textContent = value ? `Generating with ${activeModel || 'model'}…` : '';
   renderChats();
 }
 
@@ -237,6 +266,7 @@ function showApproval(approval) {
 function appendFinal(data) {
   state.pendingId = null;
   $('#approvalBox').classList.add('hidden');
+  renderMetrics(data.metrics);
   if (data.attachment_context) {
     const lastUser = [...state.messages].reverse().find((message) => message.role === 'user');
     if (lastUser) lastUser.context = data.attachment_context.slice(0, 16_000);
@@ -265,10 +295,12 @@ async function resolveApproval(approve) {
   const id = state.pendingId;
   if (!id) return;
   setBusy(true);
+  startMetricsMonitor();
   try {
     const response = await fetch('/api/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, approve }) });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Command approval failed.');
+    renderMetrics(data.metrics);
     if (data.requires_approval) showApproval(data.approval);
     else appendFinal(data);
   } catch (error) {
@@ -277,6 +309,7 @@ async function resolveApproval(approve) {
     state.messages.push({ role: 'assistant', content: `__ERROR__${error.message}` });
     showConversation();
   } finally {
+    stopMetricsMonitor();
     setBusy(false);
     $('#messageInput').focus();
   }
@@ -314,6 +347,7 @@ async function sendMessage(text, attachments = []) {
   showConversation();
   persist();
   setBusy(true);
+  startMetricsMonitor();
   try {
     const response = await fetch('/api/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -321,12 +355,14 @@ async function sendMessage(text, attachments = []) {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'The assistant request failed.');
+    renderMetrics(data.metrics);
     if (data.requires_approval) showApproval(data.approval);
     else appendFinal(data);
   } catch (error) {
     state.messages.push({ role: 'assistant', content: `__ERROR__${error.message}` });
     showConversation();
   } finally {
+    stopMetricsMonitor();
     setBusy(false);
     $('#messageInput').focus();
   }
@@ -456,7 +492,7 @@ $('#providerSelect').addEventListener('change', () => {
   $('#apiSettings').classList.toggle('hidden', !api);
   $('#modelSelect').classList.toggle('hidden', api);
   $('#refreshModels').classList.toggle('hidden', api);
-  $('#modelNote').textContent = api ? 'OpenAI-compatible APIs include OpenAI, OpenRouter, LM Studio, vLLM, and compatible gateways.' : 'Switch models any time. Models come from your Ollama library.';
+  $('#modelNote').textContent = api ? 'Connect local runtimes such as LM Studio, vLLM, llama.cpp server, or LocalAI, as well as compatible hosted APIs.' : 'Ollama is one supported runtime. Connect other compatible local model servers with the endpoint option.';
   localStorage.setItem('oasis-provider', $('#providerSelect').value);
 });
 $('#apiBaseUrl').value = localStorage.getItem('oasis-api-base') || 'https://api.openai.com/v1';
